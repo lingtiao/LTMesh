@@ -5,9 +5,31 @@ components retain their own licenses:
 
 - Go standard library and toolchain — BSD-3-Clause
 - github.com/quic-go/quic-go v0.67.0 — MIT
-- golang.org/x/sys v0.51.0 — BSD-3-Clause
+- golang.org/x/sys v0.51.0 — BSD-3-Clause (including its `windows` package)
 - golang.org/x/crypto v0.60.0 (indirect) — BSD-3-Clause
 - golang.org/x/net v0.64.0 (indirect) — BSD-3-Clause
 
-Windows TUN/Wintun is not included in this milestone; its license and
-distribution terms must be reviewed before adding the Windows TUN backend.
+P1 did not add new Go module dependencies; it uses the existing
+`golang.org/x/sys/windows` package and the Windows standard library.
+
+## Wintun (external, optional, not included)
+
+Windows TUN support can dynamically load a user-supplied `wintun.dll` at
+runtime. ltmesh does **not** include, link against, copy, or distribute
+Wintun source code, headers, or binaries in this repository or its releases.
+
+- Wintun version referenced for P1 compatibility and testing: 0.14.1
+  (official package from <https://www.wintun.net/builds/wintun-0.14.1.zip>,
+  SHA-256 `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`).
+- Wintun source code: GPL-2.0 (per the official project).
+- `wintun.h`: SPDX `GPL-2.0 OR MIT` according to the official header.
+- Prebuilt signed `wintun.dll` files in the official ZIP: distributed under
+  the separate "Prebuilt Binaries License" included in that ZIP, which is not
+  the GPL-2.0 text and has its own use/redistribution terms.
+- ltmesh uses only the public Wintun API through dynamic loading and contains
+  no Wintun or WireGuard implementation code. Users/deployers supply the DLL
+  themselves.
+- Before bundling `wintun.dll` with a product, release, or installer, the
+  project owner must complete its own license review (including the GPL-2.0
+  source terms and the official ZIP's Prebuilt Binaries License) or obtain
+  separate authorization. See `docs/WINTUN.md`.
