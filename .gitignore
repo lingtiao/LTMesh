@@ -1,0 +1,5 @@
+/bin/
+*.key
+*.identity
+/identity*.json
+/*.log
