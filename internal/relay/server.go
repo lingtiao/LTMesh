@@ -339,6 +339,10 @@ func (s *Server) handleConn(conn *quic.Conn) {
 }
 
 func (s *Server) handleControlStream(cc *clientConn, stream *quic.Stream, header [4]byte) {
+	// One request uses one stream. Release the receive side after the response
+	// so a polling client cannot exhaust MaxIncomingStreams while waiting for a
+	// peer to register.
+	defer stream.CancelRead(0)
 	defer stream.Close()
 	_ = stream.SetReadDeadline(time.Now().Add(s.cfg.RequestTimeout))
 	_ = stream.SetWriteDeadline(time.Now().Add(s.cfg.RequestTimeout))

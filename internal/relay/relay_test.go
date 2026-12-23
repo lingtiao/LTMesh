@@ -154,6 +154,23 @@ func openPair(t *testing.T, ctx context.Context, a, b *Client) (*Session, *Sessi
 	return aSess, bSess
 }
 
+func TestManyRelayControlStreamsDoNotExhaust(t *testing.T) {
+	srv := newTestServer(t, Config{RateLimit: 1000, RateBurst: 1000})
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	client, _ := newTestClient(t, srv, idA, idB.Public)
+	ctx := testContext(t)
+	if _, err := client.Register(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 64; i++ {
+		_, err := client.OpenSession(ctx, idB.Public)
+		if code := relayErrorCode(err); code != ErrorPeerNotRegistered {
+			t.Fatalf("open session %d error = %v (code %q), want %q", i, err, code, ErrorPeerNotRegistered)
+		}
+	}
+}
+
 func TestRegisterAndSessionData(t *testing.T) {
 	srv := newTestServer(t, Config{})
 	idA := mustIdentity(t)

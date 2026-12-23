@@ -317,6 +317,10 @@ func (c *Client) controlLoop() {
 }
 
 func (c *Client) handleServerControl(stream *quic.Stream) {
+	// Release the inbound stream credit once the server control message has
+	// been handled; the server may open many such streams over the connection's
+	// lifetime.
+	defer stream.CancelRead(0)
 	defer stream.Close()
 	_ = stream.SetReadDeadline(time.Now().Add(defaultRequestTimeout))
 	_ = stream.SetWriteDeadline(time.Now().Add(defaultRequestTimeout))
