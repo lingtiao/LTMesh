@@ -16,6 +16,7 @@ import (
 
 	"ltmesh/internal/identity"
 	"ltmesh/internal/p2p"
+	"ltmesh/internal/relay"
 	"ltmesh/internal/rendezvous"
 	"ltmesh/internal/tun"
 	"ltmesh/internal/tunnel"
@@ -24,7 +25,33 @@ import (
 const (
 	rendezvousPeerPoll        = 500 * time.Millisecond
 	rendezvousRefreshInterval = 30 * time.Second
+	relayPeerPoll             = 500 * time.Millisecond
+	relayRefreshInterval      = 30 * time.Second
 )
+
+type packetLink interface {
+	SendDatagram(packet []byte) error
+	ReceiveDatagram(ctx context.Context) ([]byte, error)
+	Close() error
+	RemoteAddr() string
+	LocalKey() string
+	RemoteKey() string
+}
+
+type relayLink struct {
+	sess      *relay.Session
+	localKey  string
+	remoteKey string
+}
+
+func (l *relayLink) SendDatagram(packet []byte) error { return l.sess.SendPacket(packet) }
+func (l *relayLink) ReceiveDatagram(ctx context.Context) ([]byte, error) {
+	return l.sess.ReceivePacket(ctx)
+}
+func (l *relayLink) Close() error       { return l.sess.Close() }
+func (l *relayLink) RemoteAddr() string { return "relay:" + l.sess.ID() }
+func (l *relayLink) LocalKey() string   { return l.localKey }
+func (l *relayLink) RemoteKey() string  { return l.remoteKey }
 
 func main() {
 	if err := run(); err != nil {
@@ -49,10 +76,15 @@ func run() (retErr error) {
 
 		rendezvousAddr = flag.String("rendezvous", "", "rendezvous server UDP address (host:port); enables rendezvous mode")
 		serverKeyHex   = flag.String("server-key", "", "pinned rendezvous server Ed25519 public key (64 hex chars)")
-		udpListen      = flag.String("udp-listen", "0.0.0.0:0", "direct UDP listen address in rendezvous mode; shared by rendezvous, probes, and peer QUIC")
+		udpListen      = flag.String("udp-listen", "0.0.0.0:0", "direct UDP listen address in rendezvous/relay mode; shared by rendezvous, probes, and peer QUIC")
 		directMode     = flag.Bool("direct", false, "force manual --listen/--connect mode (P0/P1 compatibility)")
 		rendezvousWait = flag.Duration("rendezvous-wait", 30*time.Second, "how long to wait for the peer to register in rendezvous mode")
 		punchTimeout   = flag.Duration("punch-timeout", p2p.DefaultPunchTimeout, "hole-punch and direct QUIC timeout in rendezvous mode")
+
+		relayAddr   = flag.String("relay", "", "relay server UDP address (host:port); enables relay fallback")
+		relayKeyHex = flag.String("relay-key", "", "pinned relay server Ed25519 public key (64 hex chars)")
+		forceRelay  = flag.Bool("force-relay", false, "skip direct P2P and use relay (requires --relay)")
+		relayWait   = flag.Duration("relay-wait", 30*time.Second, "how long to wait for the peer to register on relay")
 	)
 	flag.Parse()
 
@@ -68,29 +100,69 @@ func run() (retErr error) {
 	setFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 	rendezvousMode := *rendezvousAddr != ""
-	if *directMode && rendezvousMode {
-		return errors.New("--direct cannot be combined with --rendezvous")
-	}
-	if rendezvousMode {
-		if *serverKeyHex == "" {
-			return errors.New("--server-key is required with --rendezvous")
+	relayMode := *relayAddr != ""
+	forceRelayMode := *forceRelay
+	if forceRelayMode {
+		if !relayMode {
+			return errors.New("--force-relay requires --relay")
+		}
+		if *directMode {
+			return errors.New("--force-relay cannot be combined with --direct")
 		}
 		if setFlags["listen"] || setFlags["connect"] {
-			return errors.New("--listen/--connect are manual-mode flags; use --udp-listen with --rendezvous")
+			return errors.New("--force-relay cannot be combined with --listen/--connect")
 		}
-		if *rendezvousWait <= 0 {
-			return errors.New("--rendezvous-wait must be positive")
+		if *relayKeyHex == "" {
+			return errors.New("--relay-key is required with --relay")
 		}
-		if *punchTimeout <= 0 {
-			return errors.New("--punch-timeout must be positive")
+		if *relayWait <= 0 {
+			return errors.New("--relay-wait must be positive")
 		}
 	} else {
-		if *serverKeyHex != "" {
-			return errors.New("--server-key requires --rendezvous")
+		if *directMode && rendezvousMode {
+			return errors.New("--direct cannot be combined with --rendezvous")
 		}
-		if setFlags["udp-listen"] {
-			return errors.New("--udp-listen requires --rendezvous")
+		if rendezvousMode {
+			if *serverKeyHex == "" {
+				return errors.New("--server-key is required with --rendezvous")
+			}
+			if setFlags["listen"] || setFlags["connect"] {
+				return errors.New("--listen/--connect are manual-mode flags; use --udp-listen with --rendezvous")
+			}
+			if *rendezvousWait <= 0 {
+				return errors.New("--rendezvous-wait must be positive")
+			}
+			if *punchTimeout <= 0 {
+				return errors.New("--punch-timeout must be positive")
+			}
+			if relayMode {
+				if *relayKeyHex == "" {
+					return errors.New("--relay-key is required with --relay")
+				}
+				if *relayWait <= 0 {
+					return errors.New("--relay-wait must be positive")
+				}
+			}
+		} else {
+			if *serverKeyHex != "" {
+				return errors.New("--server-key requires --rendezvous")
+			}
+			if setFlags["udp-listen"] {
+				return errors.New("--udp-listen requires --rendezvous or --force-relay")
+			}
+			if relayMode {
+				return errors.New("--relay fallback requires --rendezvous or --force-relay")
+			}
+			if *relayKeyHex != "" {
+				return errors.New("--relay-key requires --relay")
+			}
 		}
+	}
+	if *relayKeyHex != "" && !relayMode {
+		return errors.New("--relay-key requires --relay")
+	}
+	if relayMode && *relayKeyHex == "" {
+		return errors.New("--relay-key is required with --relay")
 	}
 	if *peerKeyHex == "" {
 		return errors.New("--peer-key is required (exchange public keys with --print-key first)")
@@ -110,7 +182,7 @@ func run() (retErr error) {
 		serverKey ed25519.PublicKey
 		rvAddr    *net.UDPAddr
 	)
-	if rendezvousMode {
+	if rendezvousMode && !forceRelayMode {
 		serverKey, err = identity.ParsePublicKey(*serverKeyHex)
 		if err != nil {
 			return fmt.Errorf("invalid --server-key: %w", err)
@@ -118,6 +190,20 @@ func run() (retErr error) {
 		rvAddr, err = net.ResolveUDPAddr("udp", *rendezvousAddr)
 		if err != nil {
 			return fmt.Errorf("invalid --rendezvous address: %w", err)
+		}
+	}
+	var (
+		relayKey     ed25519.PublicKey
+		relayAddrUDP *net.UDPAddr
+	)
+	if relayMode {
+		relayKey, err = identity.ParsePublicKey(*relayKeyHex)
+		if err != nil {
+			return fmt.Errorf("invalid --relay-key: %w", err)
+		}
+		relayAddrUDP, err = net.ResolveUDPAddr("udp", *relayAddr)
+		if err != nil {
+			return fmt.Errorf("invalid --relay address: %w", err)
 		}
 	}
 
@@ -131,10 +217,6 @@ func run() (retErr error) {
 	if err != nil {
 		return fmt.Errorf("open TUN: %w", err)
 	}
-	// Close TUN on every return path, including dial/listen/accept failures
-	// after the adapter and routes were created. This is essential on Windows
-	// where Wintun adapters and their non-persistent configuration must be
-	// released explicitly.
 	defer func() {
 		if err := dev.Close(); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("close TUN: %w", err))
@@ -150,8 +232,47 @@ func run() (retErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var link *tunnel.Link
-	if rendezvousMode {
+	var link packetLink
+	if forceRelayMode {
+		sock, err := p2p.OpenSocket(p2p.SocketConfig{
+			LocalAddr: *udpListen,
+			Identity:  id,
+			PeerKey:   peerKey,
+		})
+		if err != nil {
+			return fmt.Errorf("open shared UDP socket: %w", err)
+		}
+		defer func() {
+			if err := sock.Close(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("close shared UDP socket: %w", err))
+			}
+		}()
+		rc, err := relay.Dial(ctx, sock.Transport(), relayAddrUDP, id, relayKey, peerKey)
+		if err != nil {
+			return fmt.Errorf("relay: %w", err)
+		}
+		defer func() {
+			if err := rc.Close(); err != nil {
+				log.Printf("close relay: %v", err)
+			}
+		}()
+		if _, err := rc.Register(ctx); err != nil {
+			return fmt.Errorf("relay register: %w", err)
+		}
+		log.Printf("relay registered node=%s server=%s", id.PublicKeyHex(), rc.RemoteAddr())
+		refreshCtx, cancelRefresh := context.WithCancel(ctx)
+		defer cancelRefresh()
+		go refreshRelay(refreshCtx, rc)
+		sess, err := establishRelaySession(ctx, rc, id, peerKey, *relayWait)
+		if err != nil {
+			return fmt.Errorf("relay session: %w", err)
+		}
+		if err := sess.Handshake(ctx); err != nil {
+			return fmt.Errorf("relay E2E handshake: %w", err)
+		}
+		log.Printf("relay session ready session=%s initiator=%v peer=%s", sess.ID(), sess.Initiator(), fmt.Sprintf("%x", []byte(peerKey)))
+		link = &relayLink{sess: sess, localKey: id.PublicKeyHex(), remoteKey: fmt.Sprintf("%x", []byte(peerKey))}
+	} else if rendezvousMode {
 		sock, err := p2p.OpenSocket(p2p.SocketConfig{
 			LocalAddr: *udpListen,
 			Identity:  id,
@@ -200,26 +321,61 @@ func run() (retErr error) {
 		if err != nil {
 			return fmt.Errorf("select peer candidates: %w", err)
 		}
-		link, err = p2p.Direct(ctx, sock, id, peerKey, candidates, p2p.DirectOptions{
+		directLink, directErr := p2p.Direct(ctx, sock, id, peerKey, candidates, p2p.DirectOptions{
 			PunchTimeout: *punchTimeout,
 			Logf:         log.Printf,
 		})
-		if err != nil {
-			return err
-		}
-		cancelRefresh()
-		if err := rv.Close(); err != nil {
-			log.Printf("close rendezvous: %v", err)
+		if directErr == nil {
+			link = directLink
+			cancelRefresh()
+			if err := rv.Close(); err != nil {
+				log.Printf("close rendezvous: %v", err)
+			}
+		} else {
+			if !relayMode {
+				return directErr
+			}
+			log.Printf("direct connection failed; falling back to relay: %v", directErr)
+			cancelRefresh()
+			if err := rv.Close(); err != nil {
+				log.Printf("close rendezvous: %v", err)
+			}
+			rc, err := relay.Dial(ctx, sock.Transport(), relayAddrUDP, id, relayKey, peerKey)
+			if err != nil {
+				return fmt.Errorf("relay fallback: %w", err)
+			}
+			defer func() {
+				if err := rc.Close(); err != nil {
+					log.Printf("close relay: %v", err)
+				}
+			}()
+			if _, err := rc.Register(ctx); err != nil {
+				return fmt.Errorf("relay register: %w", err)
+			}
+			log.Printf("relay registered node=%s server=%s", id.PublicKeyHex(), rc.RemoteAddr())
+			relayRefreshCtx, cancelRelayRefresh := context.WithCancel(ctx)
+			defer cancelRelayRefresh()
+			go refreshRelay(relayRefreshCtx, rc)
+			sess, err := establishRelaySession(ctx, rc, id, peerKey, *relayWait)
+			if err != nil {
+				return fmt.Errorf("relay session: %w", err)
+			}
+			if err := sess.Handshake(ctx); err != nil {
+				return fmt.Errorf("relay E2E handshake: %w", err)
+			}
+			log.Printf("relay session ready session=%s initiator=%v peer=%s", sess.ID(), sess.Initiator(), fmt.Sprintf("%x", []byte(peerKey)))
+			link = &relayLink{sess: sess, localKey: id.PublicKeyHex(), remoteKey: fmt.Sprintf("%x", []byte(peerKey))}
 		}
 	} else {
 		linkCfg := tunnel.Config{Identity: id, PeerKey: peerKey}
 		if *connectAddr != "" {
 			linkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			link, err = tunnel.Dial(linkCtx, *connectAddr, linkCfg)
+			directLink, err := tunnel.Dial(linkCtx, *connectAddr, linkCfg)
 			cancel()
 			if err != nil {
 				return fmt.Errorf("dial: %w", err)
 			}
+			link = directLink
 		} else {
 			ln, err := tunnel.Listen(*listenAddr, linkCfg)
 			if err != nil {
@@ -231,10 +387,11 @@ func run() (retErr error) {
 				}
 			}()
 			log.Printf("listening on %s publicKey=%s", ln.Addr(), id.PublicKeyHex())
-			link, err = ln.Accept(ctx)
+			directLink, err := ln.Accept(ctx)
 			if err != nil {
 				return fmt.Errorf("accept: %w", err)
 			}
+			link = directLink
 		}
 	}
 	defer func() {
@@ -257,6 +414,51 @@ func run() (retErr error) {
 		}
 	}
 	return nil
+}
+
+func establishRelaySession(ctx context.Context, rc *relay.Client, id *identity.Identity, peerKey ed25519.PublicKey, wait time.Duration) (*relay.Session, error) {
+	if bytes.Compare(id.Public, peerKey) < 0 {
+		deadline := time.Now().Add(wait)
+		for {
+			sess, err := rc.OpenSession(ctx, peerKey)
+			if err == nil {
+				return sess, nil
+			}
+			var relayErr *relay.Error
+			if !errors.As(err, &relayErr) || relayErr.Code != relay.ErrorPeerNotRegistered {
+				return nil, err
+			}
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("peer not registered on relay within %s: %w", wait, err)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(relayPeerPoll):
+			}
+		}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	return rc.AcceptSession(waitCtx)
+}
+
+func refreshRelay(ctx context.Context, rc *relay.Client) {
+	ticker := time.NewTicker(relayRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := rc.Register(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("relay refresh failed: %v", err)
+			}
+		}
+	}
 }
 
 func waitForPeer(ctx context.Context, rv *rendezvous.Client, peerKey ed25519.PublicKey, timeout time.Duration) (rendezvous.NodeInfo, error) {
@@ -299,7 +501,7 @@ func refreshRendezvous(ctx context.Context, rv *rendezvous.Client, name, listen 
 	}
 }
 
-func tunToLink(ctx context.Context, dev tun.Device, link *tunnel.Link) error {
+func tunToLink(ctx context.Context, dev tun.Device, link packetLink) error {
 	buf := make([]byte, dev.MTU()+256)
 	for {
 		n, err := dev.ReadPacket(buf)
@@ -322,7 +524,7 @@ func tunToLink(ctx context.Context, dev tun.Device, link *tunnel.Link) error {
 	}
 }
 
-func linkToTun(ctx context.Context, dev tun.Device, link *tunnel.Link) error {
+func linkToTun(ctx context.Context, dev tun.Device, link packetLink) error {
 	for {
 		packet, err := link.ReceiveDatagram(ctx)
 		if err != nil {

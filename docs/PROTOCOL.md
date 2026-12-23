@@ -1,6 +1,6 @@
-# ltmesh P0/P1/P2A 线协议
+# ltmesh P0/P1/P2A/P2B 线协议
 
-P2A 不修改数据面协议：ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷均与 P0/P1 相同。P2A 新增独立的 rendezvous 控制协议和 UDP 打洞探测包。
+P2B 不修改 P0/P1 的数据面协议：ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷均与 P0/P1 相同。P2A 新增独立的 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立的 relay 控制协议、relay 帧和端到端加密记录层。
 
 ## 1. 数据面传输
 
@@ -20,6 +20,8 @@ QUIC datagram 的载荷就是一个完整的 IPv4 数据包（原始 IP 头开�
 - 单包不超过 TUN MTU（默认 1200 字节）
 - 不对 IP 包做额外加密：QUIC datagram 已在 TLS 1.3 连接内加密
 - 不保证 datagram 必达、不重排；由内层 IP/TCP 处理
+
+relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承载 E2E 帧。E2E 帧的明文仍是完整 IPv4 包，密文由 AES-256-GCM 保护。
 
 ## 3. 连接流程
 
@@ -42,7 +44,20 @@ QUIC datagram 的载荷就是一个完整的 IPv4 数据包（原始 IP 头开�
 5. 双方在同一个 UDP socket 上发送签名探测包，并监听对端探测包；收到有效探测包的源地址可作为 reflexive 候选。
 6. 按公钥字典序确定发起方；发起方对候选地址发起 QUIC/TLS 固定公钥连接，响应方监听并接受第一条有效链路。
 7. 控制握手 `LTMESH/0` / `OK` 完成后进入数据面；共享 UDP socket 保持打开，rendezvous 连接可关闭。
-8. 打洞/直连超时或失败时返回 `direct connection failed`，关闭监听、socket、rendezvous 连接和 TUN；本轮没有中继回退。
+8. 打洞/直连超时或失败时返回 `direct connection failed`，关闭监听、socket、rendezvous 连接和 TUN。未配置 relay 时行为与 P2A 相同；配置 relay 时由上层继续 relay 回退。
+
+### 3.3 relay 回退（P2B）
+
+1. 节点已完成 P2A 的 rendezvous/打洞/直连尝试，但 `p2p.Direct` 返回 `ErrDirectConnectionFailed`（或底层超时）。
+2. 若配置了 `--relay`/`--relay-key`，关闭 rendezvous 连接，复用同一个共享 UDP socket 上的 QUIC transport 连接 relay。
+3. 双方各自向 relay 发送 `register`；relay 从 TLS 客户端证书取得节点公钥并记录注册。
+4. 按双方 Ed25519 公钥字典序确定发起方。发起方发送 `session_open`（目标公钥 + 随机 16 字节会话 ID）；响应方等待 `session_request`。
+5. relay 向目标连接发送 `session_request`；目标客户端校验发起方公钥等于自己的 `--peer-key`，接受后回复 `session_accept`；relay 回复发起方 `session_opened`。
+6. 双方各打开一条 QUIC 双向流，发送 `LTM1` + 16 字节会话 ID；relay 配对两条流并转发后续帧。
+7. 双方在 relay 数据流上进行 E2E 握手（Hello/Reply/Confirm）；握手完成后才允许 TUN 数据帧。
+8. relay 只转发不透明帧；E2E 会话失败、序列错误、重放、认证失败或超时都会关闭会话。
+
+`--force-relay` 直接执行第 2 步之后的 relay 流程，跳过 rendezvous/打洞/直连。未配置 relay 时，第 8 步失败后返回错误，不建立中继。
 
 ## 4. Rendezvous 控制协议
 
@@ -186,13 +201,215 @@ QUIC datagram 的载荷就是一个完整的 IPv4 数据包（原始 IP 头开�
 - 双方都创建监听；响应方接受第一条有效链路后关闭监听，后续重复连接被拒绝
 - 默认：打洞总超时 20 秒（`--punch-timeout`），单次 dial 3 秒，控制握手 10 秒，探测间隔 250 毫秒，初始打洞延迟 200 毫秒，候选重试间隔 500 毫秒
 - 等待对端注册默认 30 秒（`--rendezvous-wait`）
-- 失败返回 `direct connection failed`，不建立数据面，不静默降级为明文或中继
+- 失败返回 `direct connection failed`，不建立数据面；未配置 relay 时不静默降级，配置 relay 时由上层继续 relay 回退
 
-## 7. 兼容性与限制
+## 7. Relay 控制协议
 
-- 不提供 `--rendezvous` 时，原有 `--listen`/`--connect` 手工直连和 `LTMESH/0` / `OK` 握手保持兼容
-- `--direct` 可显式强制手工模式；`--listen`/`--connect` 不能与 `--rendezvous` 同时使用
+### 7.1 传输与认证
+
+- QUIC，ALPN：`ltmesh-relay/1`（与数据面 `ltmesh/0`、rendezvous `ltmesh-rendezvous/1` 不同）
+- TLS 1.3；服务端证书由 relay Ed25519 身份自签，客户端通过 `--relay-key` 固定服务端公钥
+- 客户端必须提供自签 Ed25519 证书；服务端验证证书为有效自签 Ed25519 证书，并从 TLS 连接状态取得节点公钥
+- 节点公钥只从 TLS 连接状态取得；控制请求中不包含可信的节点 ID
+- 不启用 QUIC datagram；控制消息和 E2E 帧都通过双向 QUIC 流承载
+- 控制消息是长度前缀 JSON，格式与 rendezvous 相同：4 字节大端长度 + JSON，`N` 为 1..4096，版本 1
+
+### 7.2 消息类型
+
+| type | 方向 | 含义 |
+|---|---|---|
+| `register` | 客户端 → relay | 注册当前 TLS 节点 |
+| `registered` | relay → 客户端 | 注册成功，返回 `public_key` |
+| `session_open` | 客户端 → relay | 发起会话，携带 `peer_key`、`session_id` |
+| `session_opened` | relay → 客户端 | 目标已接受，返回 `peer_key`、`session_id` |
+| `session_request` | relay → 目标客户端 | 请求目标接受会话，携带发起方 `peer_key`、`session_id` |
+| `session_accept` | 目标客户端 → relay | 接受会话 |
+| `session_reject` | 目标客户端 → relay | 拒绝会话 |
+| `session_close` | 客户端 → relay | 主动关闭会话 |
+| `session_closed` | relay → 客户端 | 会话已关闭，携带错误码/原因 |
+| `error` | relay → 客户端 | 请求失败，携带错误码/原因 |
+
+控制消息字段：
+
+```json
+{
+  "version": 1,
+  "type": "session_open",
+  "peer_key": "<64 位小写十六进制 Ed25519 公钥>",
+  "session_id": "<32 位小写十六进制>"
+}
+```
+
+```json
+{
+  "version": 1,
+  "type": "session_request",
+  "authenticated": true,
+  "peer_key": "<发起方公钥>",
+  "session_id": "<32 位小写十六进制>"
+}
+```
+
+```json
+{
+  "version": 1,
+  "type": "session_accept",
+  "authenticated": true,
+  "ok": true,
+  "session_id": "<32 位小写十六进制>"
+}
+```
+
+```json
+{
+  "version": 1,
+  "type": "error",
+  "authenticated": true,
+  "ok": false,
+  "error_code": "peer_not_registered",
+  "error": "target is not registered"
+}
+```
+
+- 服务端响应中的 `authenticated` 只在 TLS 客户端证书验证通过后为 `true`
+- `peer_key` 必须是 64 位小写十六进制 Ed25519 公钥；`session_id` 必须是 32 位小写十六进制（16 字节）
+- 目标客户端必须校验 `session_request` 中的 `peer_key` 等于自己的 `--peer-key`；不匹配时回复 `session_reject`
+
+### 7.3 错误码
+
+| error_code | 含义 |
+|---|---|
+| `bad_version` | 协议版本不是 1 |
+| `bad_request` | 请求类型未知、字段无效或目标为自身 |
+| `not_registered` | 发起方尚未注册或注册已过期 |
+| `peer_not_registered` | 目标公钥未注册或注册已过期 |
+| `invalid_public_key` | `peer_key` 无效 |
+| `invalid_session_id` | `session_id` 无效 |
+| `session_exists` | 会话 ID 已存在 |
+| `session_rejected` | 目标拒绝会话 |
+| `session_timeout` | 目标接受/数据流建立超时 |
+| `session_not_found` | 会话不存在 |
+| `rate_limited` | 超过控制/数据速率或字节预算 |
+| `too_many_connections` | relay 并发连接达到上限 |
+| `too_many_registrations` | relay 在线注册达到上限 |
+| `too_many_sessions` | relay 会话达到上限 |
+| `message_too_large` | 控制消息超过 4096 字节 |
+| `frame_too_large` | relay 帧超过 8192 字节 |
+| `queue_full` | 转发队列满 |
+| `peer_unreachable` | 对端连接/数据流不可用 |
+| `session_closed` | 会话已关闭 |
+| `internal_error` | 服务端内部错误 |
+
+### 7.4 注册、会话与限制
+
+- 注册 TTL 默认 90 秒，客户端每 30 秒刷新；连接断开、注册过期或同一公钥的新连接注册会清理/替换旧注册。
+- 同一公钥的新连接注册会关闭旧连接。
+- 只有已注册节点能发起 `session_open`；目标必须已注册；目标为自身会被拒绝。
+- relay 只按目标节点公钥路由，不接受任意 `IP:port`；目标客户端还会用 `--peer-key` 校验发起方。
+- 默认限制：最大并发连接 1024；最大在线注册 4096；最大会话 1024；单连接最多 32 条入站流；控制消息 4096 字节；relay 帧 8192 字节；每方向队列 32 帧；每连接控制令牌桶 10 请求/秒（突发 20）；每节点数据 2000 帧/秒（突发 4000）和 4 MiB/s（突发 8 MiB）；会话建立超时 10 秒；会话空闲超时 2 分钟；单会话载荷字节预算 64 MiB。
+- 目标未注册、目标拒绝、目标超时、目标不可达、会话 ID 重复、会话表满、发起方未注册、目标为自身等情况都会关闭会话并返回错误。
+- 服务端只记录节点公钥、会话 ID、注册/会话打开/关闭原因等元数据；不记录载荷、私钥、E2E 会话密钥或 TUN 明文。
+
+## 8. Relay 数据流与帧
+
+### 8.1 数据流
+
+每个会话双方各打开一条双向 QUIC 流，流开头为：
+
+```text
+4 字节 magic "LTM1" | 16 字节 session_id
+```
+
+- relay 在连接上先读取流的前 4 字节：`LTM1` 表示数据流，其余按控制流处理
+- 数据流的 session_id 必须对应一个存在的会话；发送方必须是该会话的发起方或目标
+- relay 配对双方的流；同一端重复打开数据流、非会话参与者、未知会话都会被关闭
+- 数据流中的后续内容是一个个 relay 帧；relay 不解析载荷
+
+### 8.2 Relay 帧
+
+```text
+4 字节大端帧体长度 | 帧体
+帧体：
+  1 字节 version（1）
+  1 字节 type（1=handshake，2=data）
+  16 字节 session_id
+  8 字节 sequence（大端）
+  4 字节 payload 长度（大端）
+  payload（E2E 握手消息或 AEAD 密文）
+```
+
+- 帧体长度 = 30 + payload 长度；最大帧体 8192 字节
+- 序列号按方向从 0 开始严格递增；relay 校验重复/乱序/跳跃并关闭会话
+- relay 按方向校验队列、帧速率、字节速率、会话字节预算和会话空闲时间
+- 载荷是 E2E 握手消息或 E2E 数据帧；relay 只做长度/类型/序列/资源校验和转发，不调用 E2E 解密
+- E2E 握手帧的 `type=1`；E2E 数据帧的 `type=2`；两者都使用同一个 relay 帧序列空间
+
+## 9. 端到端加密（E2E）
+
+### 9.1 握手
+
+E2E 会话 ID 与 relay 会话 ID 相同（16 字节）。握手为 3 条 relay 握手帧：
+
+```text
+Hello（发起方 → 响应方，210 字节）
+  version(1) | type=1(1) | session_id(16) | initiator_pub(32) | responder_pub(32)
+  | initiator_ephemeral(32) | initiator_nonce(32) | signature(64)
+
+Reply（响应方 → 发起方，242 字节）
+  version(1) | type=2(1) | session_id(16) | initiator_pub(32) | responder_pub(32)
+  | responder_ephemeral(32) | responder_nonce(32) | signature(64) | confirm(32)
+
+Confirm（发起方 → 响应方，50 字节）
+  version(1) | type=3(1) | session_id(16) | confirm(32)
+```
+
+- 临时密钥：每会话独立生成 X25519 密钥对；Hello/Reply 中的 `ephemeral` 是 32 字节 X25519 公钥
+- 身份绑定：Hello/Reply 同时携带双方 Ed25519 公钥；接收方必须校验这些公钥与本地身份和 `--peer-key` 一致
+- 签名：
+  - Hello 签名输入：`ltmesh-e2e-hello-v1` + Hello 前 146 字节
+  - Reply 签名输入：`ltmesh-e2e-reply-v1` + 完整 Hello + Reply 前 146 字节
+  - Reply confirm：`ltmesh-e2e-reply-confirm-v1` + 完整 Hello + Reply 前 210 字节，使用 responder 的 confirm key 做 HMAC-SHA256
+  - Confirm：`ltmesh-e2e-confirm-v1` + 完整 Hello + 完整 Reply，使用 initiator 的 confirm key 做 HMAC-SHA256
+- 密钥派生：X25519 共享密钥经 HKDF-SHA256 派生；salt = `session_id || initiator_nonce || responder_nonce`；info 为 `ltmesh-e2e-v1 i2r key`、`ltmesh-e2e-v1 r2i key`、`ltmesh-e2e-v1 i2r nonce`、`ltmesh-e2e-v1 r2i nonce`、`ltmesh-e2e-v1 i2r confirm`、`ltmesh-e2e-v1 r2i confirm`；key 为 32 字节，nonce 前缀为 4 字节，confirm key 为 32 字节
+- 双方各自校验 Hello/Reply 的版本、类型、会话 ID、身份公钥、临时公钥、签名和 confirm；任何失败都使会话失败
+- 握手完成前不得发送 E2E 数据帧；握手失败不会降级为明文
+
+### 9.2 数据帧
+
+```text
+version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | ciphertext
+```
+
+- `ciphertext_length` 包含 16 字节 AES-GCM tag；明文上限 4096 字节，因此密文长度上限 4112 字节
+- nonce = 4 字节方向前缀 + 8 字节序列号（共 12 字节）
+- AAD = 14 字节数据帧头 + 16 字节 session_id
+- AES-256-GCM 加密；每方向独立 key 和 nonce 前缀
+- 序列号必须与接收方期望值严格相等；重复、乱序、跳跃、篡改、错误 AAD/tag 都会使会话失败
+- 数据帧的 relay 帧 `type=2`；E2E 帧内部的 `type=4`；两者不是同一个字段
+
+### 9.3 失败处理
+
+- E2E 握手消息长度、版本、类型、会话 ID、身份、临时公钥、签名、confirm 任一校验失败：会话失败
+- E2E 数据帧长度、版本、类型、序列、密文长度、AEAD 认证任一失败：会话失败
+- 失败后关闭 relay 会话和数据流；不继续转发，不降级为明文
+- relay 不持有 X25519 私钥、会话 key、nonce 前缀或 confirm key；只看到公钥、签名、nonce 和密文
+
+## 10. 客户端回退与参数
+
+- 未配置 `--relay`：保持 P2A 行为；直连失败返回 `direct connection failed`。
+- 配置 `--relay`（未加 `--force-relay`）：必须同时配置 `--rendezvous`、`--server-key`、`--relay`、`--relay-key`；先尝试 P2A 直连，失败后自动 relay。
+- 直连成功：不连接 relay，relay 日志中不应出现该节点会话。
+- `--force-relay`：纯 relay 测试模式，跳过 rendezvous/直连；必须配置 `--relay`、`--relay-key`、`--peer-key` 和 TUN 参数；不能与 `--direct`、`--listen`、`--connect` 同时使用。
+- relay 模式双方按公钥字典序确定发起方；发起方重试 `session_open` 直到目标注册或 `--relay-wait` 超时；响应方等待 `session_request`。
+- `--relay`/`--force-relay` 复用 rendezvous 的共享 UDP socket；relay 连接固定 `--relay-key`。
+- 客户端日志只输出节点公钥、relay 地址、会话 ID、角色和错误原因；不输出私钥、E2E 会话密钥、TUN 明文或 relay 载荷。
+
+## 11. 兼容性与限制
+
+- 不提供 `--rendezvous` 且不提供 `--relay`/`--force-relay` 时，原有 `--listen`/`--connect` 手工直连和 `LTMESH/0` / `OK` 握手保持兼容
+- `--direct` 可显式强制手工模式；`--listen`/`--connect` 不能与 `--rendezvous`、`--relay` 或 `--force-relay` 同时使用
 - 当前只接受一个预设对端和一组 `/32` 虚拟 IPv4 地址；多节点和路由控制留给后续阶段
-- 当前没有中继；双方都在端口受限 NAT 后时打洞会失败，需要 P2B 中继回退
-- Windows 侧 TUN 的创建需要管理员权限；`--print-key` 不需要；Windows 防火墙不由本程序修改
-- 尚无可用的自动发现、NAT 穿越中继、重放/防滥用控制；不要直接暴露在公网作为通用 VPN 服务
+- relay 只支持单客户端同一时间一个活跃/待处理会话，不做多会话复用、跨节点路由或通用代理
+- Windows 侧 TUN 的创建需要管理员权限；`--print-key`、`ltmesh-server`、`ltmesh-relay` 不需要；Windows 防火墙不由本程序修改
+- relay 有注册/会话/帧/队列/速率/字节预算限制；未配置 relay 时，端口受限 NAT 后的双方仍会直连失败
+- 当前无多节点、账号、GUI、移动端、服务发布、LAN 网关；relay 不是通用 VPN 服务

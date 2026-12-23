@@ -9,9 +9,13 @@ components retain their own licenses:
 - golang.org/x/crypto v0.60.0 (indirect) — BSD-3-Clause
 - golang.org/x/net v0.64.0 (indirect) — BSD-3-Clause
 
-P1 and P2A did not add new Go module dependencies. P1 uses the existing
+P1, P2A and P2B did not add new Go module dependencies. P1 uses the existing
 `golang.org/x/sys/windows` package and the Windows standard library; P2A uses
-the existing `quic-go`, `golang.org/x/sys`, and Go standard library.
+the existing `quic-go`, `golang.org/x/sys`, and Go standard library; P2B uses
+the existing `quic-go`, `golang.org/x/sys`, and the Go standard library's
+`crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`,
+`crypto/sha256`, and `crypto/ed25519` packages for the relay's end-to-end
+authenticated key exchange and AES-256-GCM record layer.
 
 ## Wintun (external, optional, not included)
 
