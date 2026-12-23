@@ -267,6 +267,10 @@ func (s *Server) handleConn(conn *quic.Conn) {
 }
 
 func (s *Server) handleStream(_ *quic.Conn, stream *quic.Stream, pubHex string) {
+	// One request uses one bidirectional stream. Release the receive side after
+	// the response so long-running clients that periodically renew/sync do not
+	// exhaust MaxIncomingStreams and stop being able to renew their lease.
+	defer stream.CancelRead(0)
 	defer stream.Close()
 	_ = stream.SetReadDeadline(time.Now().Add(10 * time.Second))
 	req, err := ReadMessage(stream, maxRequestBytes)

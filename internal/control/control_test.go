@@ -212,6 +212,22 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
+func TestManyControlRequestsDoNotExhaustStreams(t *testing.T) {
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	srv := newControlServer(t, testControlConfig(300, idA, idB), t.TempDir()+"/state.json")
+	client := dialTestClient(t, srv, idA)
+	ctx := testContext(t)
+	if _, _, err := client.Acquire(ctx, "net-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 64; i++ {
+		if _, _, err := client.Renew(ctx, "net-a"); err != nil {
+			t.Fatalf("renew %d: %v", i, err)
+		}
+	}
+}
+
 func TestAcquireStableMembersAndState(t *testing.T) {
 	idA, idB, idC := mustIdentity(t), mustIdentity(t), mustIdentity(t)
 	cfg := testControlConfig(300, idA, idB, idC)
