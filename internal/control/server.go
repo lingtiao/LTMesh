@@ -42,11 +42,15 @@ type networkRuntime struct {
 type gatewayRuntime struct {
 	lanInterface string
 	routes       []Route
+	// activeConn binds the published routes to the control connection that
+	// published them. It is runtime-only and is never written to state.
+	activeConn uint64
 }
 
 type gatewaySeed struct {
 	lanInterface string
 	routes       []Route
+	activeConn   uint64
 }
 
 type leaseSeed struct {
@@ -67,9 +71,11 @@ type Server struct {
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 
-	mu       sync.Mutex
-	networks map[string]*networkRuntime
-	order    []string
+	mu         sync.Mutex
+	networks   map[string]*networkRuntime
+	order      []string
+	nextConnID uint64
+	latestConn map[string]uint64
 
 	connMu sync.Mutex
 	conns  map[*quic.Conn]struct{}
@@ -108,13 +114,14 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 		return nil, err
 	}
 	server := &Server{
-		cfg:       cfg,
-		ttl:       cfg.LeaseTTL(),
-		identity:  opts.Identity,
-		statePath: opts.StatePath,
-		networks:  runtimes,
-		order:     order,
-		conns:     make(map[*quic.Conn]struct{}),
+		cfg:        cfg,
+		ttl:        cfg.LeaseTTL(),
+		identity:   opts.Identity,
+		statePath:  opts.StatePath,
+		networks:   runtimes,
+		order:      order,
+		latestConn: make(map[string]uint64),
+		conns:      make(map[*quic.Conn]struct{}),
 	}
 	server.mu.Lock()
 	err = server.persistLocked()
@@ -274,16 +281,52 @@ func (s *Server) handleConn(conn *quic.Conn) {
 		return
 	}
 	pubHex := hex.EncodeToString(pub)
+	s.mu.Lock()
+	s.nextConnID++
+	connID := s.nextConnID
+	s.latestConn[pubHex] = connID
+	s.mu.Unlock()
+	defer s.connectionClosed(pubHex, connID)
 	for {
 		stream, err := conn.AcceptStream(s.ctx)
 		if err != nil {
 			return
 		}
-		s.handleStream(conn, stream, pubHex)
+		s.handleStream(conn, stream, pubHex, connID)
 	}
 }
 
-func (s *Server) handleStream(_ *quic.Conn, stream *quic.Stream, pubHex string) {
+// connectionClosed makes routes published by this connection inactive. It
+// never removes a newer connection's active publication for the same owner;
+// persisted last-published metadata remains available to the state file.
+func (s *Server) connectionClosed(pubHex string, connID uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wasCurrent := s.latestConn[pubHex] == connID
+	for networkID, rt := range s.networks {
+		gateway, ok := rt.gateways[pubHex]
+		if !ok || gateway.activeConn != connID {
+			continue
+		}
+		gateway.activeConn = 0
+		rt.gateways[pubHex] = gateway
+		if wasCurrent {
+			log.Printf("control routes deactivated network=%s owner=%s connection=%d reason=disconnect", networkID, pubHex, connID)
+		}
+	}
+	if wasCurrent {
+		delete(s.latestConn, pubHex)
+	}
+}
+
+// gatewayActiveLocked reports whether the gateway's last published routes
+// belong to the owner's current control connection. Persisted route metadata
+// from an older or disconnected connection is not current authorization.
+func (s *Server) gatewayActiveLocked(owner string, gateway gatewayRuntime) bool {
+	return gateway.activeConn != 0 && s.latestConn[owner] == gateway.activeConn
+}
+
+func (s *Server) handleStream(_ *quic.Conn, stream *quic.Stream, pubHex string, connID uint64) {
 	// One request uses one bidirectional stream. Release the receive side after
 	// the response so long-running clients that periodically renew/sync do not
 	// exhaust MaxIncomingStreams and stop being able to renew their lease.
@@ -301,14 +344,14 @@ func (s *Server) handleStream(_ *quic.Conn, stream *quic.Stream, pubHex string) 
 		})
 		return
 	}
-	resp := s.handleRequest(pubHex, req)
+	resp := s.handleRequest(pubHex, connID, req)
 	_ = stream.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := WriteMessage(stream, resp); err != nil {
 		log.Printf("control response write: %v", err)
 	}
 }
 
-func (s *Server) handleRequest(pubHex string, req Message) Message {
+func (s *Server) handleRequest(pubHex string, connID uint64, req Message) Message {
 	resp := Message{Version: Version, Type: req.Type}
 	if req.Version != Version {
 		resp.ErrorCode = ErrorUnsupportedVersion
@@ -377,7 +420,7 @@ func (s *Server) handleRequest(pubHex string, req Message) Message {
 		resp.Services = services
 		return resp
 	case TypePublishRoutes:
-		if err := s.publishRoutes(pubHex, req.Network, req.OwnerPublicKey, req.LANInterface, req.Routes); err != nil {
+		if err := s.publishRoutes(pubHex, connID, req.Network, req.OwnerPublicKey, req.LANInterface, req.Routes); err != nil {
 			setControlError(&resp, err)
 			return resp
 		}
@@ -591,7 +634,7 @@ func (s *Server) syncServices(pubHex, network string) ([]Service, error) {
 	return views, nil
 }
 
-func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface string, routes []Route) error {
+func (s *Server) publishRoutes(pubHex string, connID uint64, network, requestedOwner, lanInterface string, routes []Route) error {
 	if requestedOwner != "" && requestedOwner != pubHex {
 		return errorMessage(ErrorForbidden, "owner_public_key does not match the authenticated client")
 	}
@@ -603,6 +646,9 @@ func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface str
 	}
 	if _, authorized := netState.parsed.members[pubHex]; !authorized {
 		return errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
+	}
+	if connID == 0 || s.latestConn[pubHex] != connID {
+		return errorMessage(ErrorStaleConnection, "control connection has been superseded; reconnect before publishing routes")
 	}
 	normalized, err := normalizeRouteList(pubHex, routes, netState.parsed.members, true)
 	if err != nil {
@@ -626,12 +672,12 @@ func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface str
 				return errorMessage(ErrorRouteConflict, "LAN route overlaps the control network CIDR")
 			}
 			for otherOwner, gateway := range netState.gateways {
-				if otherOwner == pubHex {
+				if otherOwner == pubHex || !s.gatewayActiveLocked(otherOwner, gateway) {
 					continue
 				}
 				for _, existing := range gateway.routes {
 					if routesOverlap(route.CIDR, existing.CIDR) {
-						return errorMessage(ErrorRouteConflict, "LAN route overlaps a route published by another gateway")
+						return errorMessage(ErrorRouteConflict, "LAN route overlaps a current route published by another gateway")
 					}
 				}
 			}
@@ -641,18 +687,23 @@ func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface str
 	}
 	total := len(normalized)
 	for owner, gateway := range netState.gateways {
-		if owner != pubHex {
-			total += len(gateway.routes)
+		if owner == pubHex || !s.gatewayActiveLocked(owner, gateway) {
+			continue
 		}
+		total += len(gateway.routes)
 	}
 	if total > MaxNetworkRoutes {
-		return errorMessage(ErrorTooManyRoutes, fmt.Sprintf("network would have %d LAN routes; maximum is %d", total, MaxNetworkRoutes))
+		return errorMessage(ErrorTooManyRoutes, fmt.Sprintf("network would have %d active LAN routes; maximum is %d", total, MaxNetworkRoutes))
 	}
 	old, hadOld := netState.gateways[pubHex]
 	if len(normalized) == 0 {
 		delete(netState.gateways, pubHex)
 	} else {
-		netState.gateways[pubHex] = gatewayRuntime{lanInterface: lanInterface, routes: normalized}
+		netState.gateways[pubHex] = gatewayRuntime{
+			lanInterface: lanInterface,
+			routes:       normalized,
+			activeConn:   connID,
+		}
 	}
 	if err := s.persistLocked(); err != nil {
 		if hadOld {
@@ -662,7 +713,7 @@ func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface str
 		}
 		return fmt.Errorf("persist published routes: %w", err)
 	}
-	log.Printf("control routes published network=%s owner=%s interface=%s count=%d", network, pubHex, lanInterface, len(normalized))
+	log.Printf("control routes published network=%s owner=%s interface=%s count=%d connection=%d", network, pubHex, lanInterface, len(normalized), connID)
 	return nil
 }
 
@@ -678,6 +729,9 @@ func (s *Server) syncRoutes(pubHex, network string) ([]Route, error) {
 	}
 	views := make([]Route, 0)
 	for owner, gateway := range netState.gateways {
+		if !s.gatewayActiveLocked(owner, gateway) {
+			continue
+		}
 		for _, route := range gateway.routes {
 			if owner != pubHex && !routeAllows(route, pubHex) {
 				continue
@@ -920,7 +974,7 @@ func routeSeedsFromRuntimes(networks map[string]*networkRuntime) map[string]map[
 				routes[i] = route
 				routes[i].AllowedPeers = append([]string(nil), route.AllowedPeers...)
 			}
-			networkSeeds[owner] = gatewaySeed{lanInterface: gateway.lanInterface, routes: routes}
+			networkSeeds[owner] = gatewaySeed{lanInterface: gateway.lanInterface, routes: routes, activeConn: gateway.activeConn}
 		}
 		seeds[id] = networkSeeds
 	}
@@ -974,7 +1028,6 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			gatewayOwners = append(gatewayOwners, owner)
 		}
 		sort.Strings(gatewayOwners)
-		totalRoutes := 0
 		for _, owner := range gatewayOwners {
 			if _, authorized := pn.members[owner]; !authorized {
 				continue
@@ -992,34 +1045,59 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			}
 			kept := make([]Route, 0, len(normalized))
 			for _, route := range normalized {
-				if totalRoutes >= MaxNetworkRoutes {
-					break
-				}
 				_, routeNet, err := net.ParseCIDR(route.CIDR)
 				if err != nil || config.CIDRsOverlap(routeNet, networkCIDR) {
 					continue
 				}
-				overlap := false
-				for _, otherOwner := range rt.gateways {
-					for _, existing := range otherOwner.routes {
-						if routesOverlap(route.CIDR, existing.CIDR) {
-							overlap = true
+				kept = append(kept, route)
+			}
+			if len(kept) > 0 {
+				rt.gateways[owner] = gatewayRuntime{
+					lanInterface: seed.lanInterface,
+					routes:       kept,
+					activeConn:   seed.activeConn,
+				}
+			}
+		}
+		// Persisted route metadata is retained above, but only publications
+		// bound to a live connection may be active. Resolve any active-only
+		// overlap or active network route limit deterministically by owner.
+		var activeNets []*net.IPNet
+		totalActiveRoutes := 0
+		for _, owner := range gatewayOwners {
+			gateway, ok := rt.gateways[owner]
+			if !ok || gateway.activeConn == 0 {
+				continue
+			}
+			deactivate := totalActiveRoutes+len(gateway.routes) > MaxNetworkRoutes
+			if !deactivate {
+				for _, route := range gateway.routes {
+					_, routeNet, err := net.ParseCIDR(route.CIDR)
+					if err != nil {
+						deactivate = true
+						break
+					}
+					for _, existing := range activeNets {
+						if config.CIDRsOverlap(routeNet, existing) {
+							deactivate = true
 							break
 						}
 					}
-					if overlap {
+					if deactivate {
 						break
 					}
 				}
-				if overlap {
-					continue
-				}
-				kept = append(kept, route)
-				totalRoutes++
 			}
-			if len(kept) > 0 {
-				rt.gateways[owner] = gatewayRuntime{lanInterface: seed.lanInterface, routes: kept}
+			if deactivate {
+				gateway.activeConn = 0
+				rt.gateways[owner] = gateway
+				continue
 			}
+			for _, route := range gateway.routes {
+				_, routeNet, _ := net.ParseCIDR(route.CIDR)
+				activeNets = append(activeNets, routeNet)
+			}
+			totalActiveRoutes += len(gateway.routes)
 		}
 		networkSeeds := seeds[id]
 		// Preserve valid unexpired leases for still-authorized members.

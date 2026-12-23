@@ -1090,6 +1090,25 @@ func routeIndex(routes []Route) map[string]Route {
 	return out
 }
 
+func waitRouteVisible(t *testing.T, ctx context.Context, client *Client, network, key string, want bool) []Route {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		routes, err := client.SyncRoutes(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, present := routeIndex(routes)[key]
+		if present == want {
+			return routes
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("route %s visibility = %v, want %v: %+v", key, present, want, routes)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
 	idA, idB, idC, idD := mustIdentity(t), mustIdentity(t), mustIdentity(t), mustIdentity(t)
 	cfg := testControlConfig(300, idA, idB, idC)
@@ -1177,17 +1196,26 @@ func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
 		}
 	}
 
-	// Owner disconnect does not silently revoke persisted metadata; an empty
-	// publish removes all old routes and an owner field cannot hijack another.
+	// Owner disconnect removes current route visibility immediately but keeps
+	// the last-published metadata in state; a reconnect starts unpublished
+	// until it republishes. An empty publish removes all old metadata.
 	_ = clientB.Close()
+	waitRouteVisible(t, ctx, clientA, "net-a", idB.PublicKeyHex()+"|office", false)
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Networks["net-a"].Gateways[idB.PublicKeyHex()]; len(got.Routes) != 3 {
+		t.Fatalf("owner disconnect lost persisted route metadata: %+v", got)
+	}
+	clientB = dialTestClient(t, srv1, idB)
 	discoveredA, err = clientA.SyncRoutes(ctx, "net-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|office"]; !ok {
-		t.Fatal("owner disconnect unexpectedly removed persisted route metadata")
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("reconnected gateway was visible before it republished routes")
 	}
-	clientB = dialTestClient(t, srv1, idB)
 	if err := clientB.PublishRoutes(ctx, "net-a", "", nil); err != nil {
 		t.Fatalf("empty route publish: %v", err)
 	}
@@ -1265,7 +1293,9 @@ func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
 		t.Fatal("rejected route publish removed the previous route")
 	}
 
-	// Restart preserves route metadata.
+	// Restart preserves last-published route metadata but not active
+	// authorization: no gateway is connected yet, so sync_routes is empty
+	// until the gateway reconnects and publishes on its current connection.
 	if err := srv1.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1273,15 +1303,52 @@ func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
 	clientA2 := dialTestClient(t, srv2, idA)
 	clientB2 := dialTestClient(t, srv2, idB)
 	clientC2 := dialTestClient(t, srv2, idC)
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Networks["net-a"].Gateways[idB.PublicKeyHex()]; len(got.Routes) != 1 || got.Routes[0].CIDR != "172.16.5.0/24" {
+		t.Fatalf("route metadata did not survive control restart: %+v", got)
+	}
+	discoveredA, err = clientA2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("persisted route was returned as active after control restart")
+	}
+	discoveredB, err = clientB2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredB)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("gateway reconnected before publish but already saw its old route as active")
+	}
+	discoveredC, err = clientC2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("persisted route was returned to C after control restart before gateway republished")
+	}
+	if err := clientB2.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("republish after reconnect: %v", err)
+	}
 	discoveredA, err = clientA2.SyncRoutes(ctx, "net-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|lab"]; !ok {
-		t.Fatal("route metadata did not survive control restart")
+		t.Fatal("current publication after reconnect was not visible")
 	}
-	if _, err := clientB2.SyncRoutes(ctx, "net-a"); err != nil {
+	discoveredC, err = clientC2.SyncRoutes(ctx, "net-a")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("old C authorization from persisted metadata survived replacement publication")
 	}
 
 	// Removing a member filters it from allowed_peers and its route ownership;
@@ -1349,6 +1416,139 @@ func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
 	}
 	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; ok {
 		t.Fatal("removed gateway's route remained visible")
+	}
+}
+
+func TestRouteActiveConnectionLifecycle(t *testing.T) {
+	idA, idB, idC := mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	cfg := testControlConfig(300, idA, idB, idC)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	ctx := testContext(t)
+	srv := newControlServer(t, cfg, statePath)
+	clientA := dialTestClient(t, srv, idA)
+	clientC := dialTestClient(t, srv, idC)
+	b1 := dialTestClient(t, srv, idB)
+	officeForAC := []Route{{
+		Name: "office", CIDR: "192.168.2.0/24",
+		AllowedPeers: []string{idA.PublicKeyHex(), idC.PublicKeyHex()},
+		Masquerade:   true,
+	}}
+	if err := b1.PublishRoutes(ctx, "net-a", "eth1", officeForAC); err != nil {
+		t.Fatal(err)
+	}
+	discovered, err := clientA.SyncRoutes(ctx, "net-a")
+	if err != nil || len(routeIndex(discovered)) != 1 {
+		t.Fatalf("initial A discovery = %+v, %v", discovered, err)
+	}
+
+	// A new connection for the same gateway supersedes the old connection
+	// before it publishes anything: old routes must immediately stop being
+	// returned and the old connection may not publish over the new one.
+	b2 := dialTestClient(t, srv, idB)
+	discovered, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reconnect handshake may complete just before the server's accept
+	// handler records the new connection; a request on that connection
+	// synchronizes with it. The old route must still be hidden from A.
+	if routes, err := b2.SyncRoutes(ctx, "net-a"); err != nil {
+		t.Fatal(err)
+	} else if _, ok := routeIndex(routes)[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatalf("reconnected gateway saw old route before republishing: %+v", routes)
+	}
+	for _, client := range []*Client{clientA, clientC} {
+		discovered, err = client.SyncRoutes(ctx, "net-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := routeIndex(discovered)[idB.PublicKeyHex()+"|office"]; ok {
+			t.Fatalf("old route stayed active after gateway reconnect without publish: %+v", discovered)
+		}
+	}
+	if err := b1.PublishRoutes(ctx, "net-a", "eth1", officeForAC); errorCode(err) != ErrorStaleConnection {
+		t.Fatalf("old connection publish code = %q, want %q (err=%v)", errorCode(err), ErrorStaleConnection, err)
+	}
+	if err := b2.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "office", CIDR: "192.168.2.0/24", AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("new connection publish: %v", err)
+	}
+	discovered, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discovered)[idB.PublicKeyHex()+"|office"]; !ok {
+		t.Fatal("new connection route was not visible to A")
+	}
+	discovered, err = clientC.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discovered)[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("new allowed_peers list did not revoke C's route")
+	}
+	_ = b1.Close()
+	discovered, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discovered)[idB.PublicKeyHex()+"|office"]; !ok {
+		t.Fatal("old connection close removed the new connection's active route")
+	}
+	_ = b2.Close()
+	waitRouteVisible(t, ctx, clientA, "net-a", idB.PublicKeyHex()+"|office", false)
+	state, err := loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Networks["net-a"].Gateways[idB.PublicKeyHex()]; len(got.Routes) != 1 {
+		t.Fatalf("persisted route metadata was lost on disconnect: %+v", got)
+	}
+	rawState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(rawState, []byte("activeConn")) || bytes.Contains(rawState, []byte("active_conn")) {
+		t.Fatal("active connection state was persisted")
+	}
+
+	// A different gateway may publish the same CIDR while the old gateway is
+	// disconnected: persisted old metadata must not block current publication.
+	if err := clientA.PublishRoutes(ctx, "net-a", "eth0", []Route{{
+		Name: "office-a", CIDR: "192.168.2.0/24", AllowedPeers: []string{idB.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("new gateway conflicted with inactive persisted route: %v", err)
+	}
+	b3 := dialTestClient(t, srv, idB)
+	discovered, err = b3.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discovered)[idA.PublicKeyHex()+"|office-a"]; !ok {
+		t.Fatal("reconnected B did not see A's active route")
+	}
+	if err := b3.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "office", CIDR: "192.168.2.0/24", AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); errorCode(err) != ErrorRouteConflict {
+		t.Fatalf("publish conflicting with active gateway code = %q, want %q", errorCode(err), ErrorRouteConflict)
+	}
+	// Its own stale persisted CIDR must not block a different new route.
+	if err := b3.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("publish different route after reconnect: %v", err)
+	}
+	discovered, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := routeIndex(discovered)
+	if _, ok := index[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatal("replacement route after reconnect is missing")
+	}
+	if _, ok := index[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("old persisted route survived replacement publication")
 	}
 }
 
@@ -1470,6 +1670,16 @@ func TestApplyRoutesValidation(t *testing.T) {
 	}
 	if len(effective.Peers[1].LANRoutes) != 1 || effective.Peers[1].LANRoutes[0] != "172.16.5.0/24" {
 		t.Fatalf("C LAN routes = %v", effective.Peers[1].LANRoutes)
+	}
+	cleared, err := ApplyRoutes(effective, idA.Public, nil)
+	if err != nil {
+		t.Fatalf("ApplyRoutes clear: %v", err)
+	}
+	if len(cleared.Peers[0].LANRoutes) != 0 || len(cleared.Peers[1].LANRoutes) != 0 {
+		t.Fatalf("cleared B/C LAN routes = %v / %v", cleared.Peers[0].LANRoutes, cleared.Peers[1].LANRoutes)
+	}
+	if !RoutesEqual(routes, routes) || RoutesEqual(routes, routes[:2]) || !RoutesEqual(nil, []Route{}) {
+		t.Fatal("RoutesEqual route-change detection is incorrect")
 	}
 	if _, err := ApplyRoutes(&base, idA.Public, []Route{
 		{OwnerPublicKey: idB.PublicKeyHex(), Name: "office", CIDR: "192.168.2.0/24"},

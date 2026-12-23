@@ -2,7 +2,7 @@
 
 `ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，首发以 Windows + Linux 为目标平台。
 
-当前仓库处于 **P3D 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面（成员授权、自动虚拟 IP、peer 同步）和 P3C 的服务发布/发现/数据面 ACL 之上，加入 LAN 网关与子网路由：网关节点把指定 IPv4 LAN 网段按 peer 授权共享，控制面登记/同步路由元数据，Linux 网关在数据面转发并可按路由启用 NAT，客户端把授权 LAN CIDR 安装为 TUN 路由并支持最长前缀匹配。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、服务 UI、GUI 和移动端仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P3D 阶段（含 P3D.1 路由 active 语义修复）**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面（成员授权、自动虚拟 IP、peer 同步）和 P3C 的服务发布/发现/数据面 ACL 之上，加入 LAN 网关与子网路由：网关节点把指定 IPv4 LAN 网段按 peer 授权共享，控制面登记/同步路由元数据，Linux 网关在数据面转发并可按路由启用 NAT，客户端把授权 LAN CIDR 安装为 TUN 路由并支持最长前缀匹配。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、服务 UI、GUI 和移动端仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -385,16 +385,17 @@ Windows 管理员 PowerShell 中额外传入 `--wintun-dll`：
 ```
 
 - `lan_interface` 必须是节点所在系统中真实存在、处于 UP 状态且带 IPv4 地址的本机接口，且不能是 `lo` 或 TUN 接口；该接口及 LAN 路由必须在本机路由表中解析到 `lan_interface`，否则启动时明确失败。`lan_routes` 每节点最多 16 条、每路由最多 64 个 allowed peer、每控制网络最多 256 条；CIDR 必须是 IPv4 `/1`..`/32`，禁止 `0.0.0.0/0`，禁止回环、组播、link-local、CGNAT、文档/保留范围；不能包含本地/peer 虚拟 IP 或 control/rendezvous/relay 端点地址。
-- 同一网关重复的 CIDR 明确拒绝；同一网关的嵌套 CIDR（例如 `/24` 与 `/25`）允许，路由按最长前缀匹配，网关 ACL 对同一网关的嵌套路由取授权并集。不同网关之间相同/重叠 CIDR 在控制面发布、状态对账和静态 peer 路由校验中明确报错（`route_conflict` 或配置错误），不会静默选错网关。
+- 同一网关重复的 CIDR 明确拒绝；同一网关的嵌套 CIDR（例如 `/24` 与 `/25`）允许，路由按最长前缀匹配，网关 ACL 对同一网关的嵌套路由取授权并集。不同网关之间相同/重叠 CIDR 在控制面当前 active 路由之间拒绝；持久化但已断开的历史 metadata 不会阻塞新的当前发布，也不会被当作当前授权。
+- **在线/当前发布语义（P3D.1）**：控制服务将持久化的最近一次发布元数据与当前 active 授权分开。`publish_routes` 必须来自 owner 当前最新控制连接；新控制连接认证后，旧连接发布的路由立即可见性失效（不是当前授权），直到新连接重新 `publish_routes` 完整替换。网关断开时其 active 路由立即不再由 `sync_routes` 返回；控制服务重启后没有网关连接时，持久化旧路由不会返回给客户端，必须等网关重新连接并发布。旧连接在新连接发布后断开不会删除新连接的 active 发布；旧连接再发布返回 `stale_connection`。持久化状态文件仍保留各网关最近发布 metadata（不含 active/connection 标记）供管理与恢复参考，但持久化不等于当前可下发授权。
 - 网关 ACL：从 peer 进入网关 TUN 的包必须源 IP 等于该 peer 虚拟 IP；目标若为本节点虚拟 IP，继续按 P3C 的本地 ICMP/服务 ACL 处理；目标若属于本网关发布且该 peer 被授权的 LAN CIDR，则按 LAN 级授权放行 TCP/UDP/ICMP Echo，不做 LAN 内端口过滤；未授权 peer、未授权/未发布 CIDR、其他目标、其他协议、分片/畸形包丢弃。网关不会转发 `0.0.0.0/0`、overlay、WAN 或其他未发布 LAN。
 - 网关返回路径：Linux 只为已发布 LAN CIDR/`lan_interface` 安装定向 FORWARD 规则，并在 LAN 返回时按 `(lan interface, LAN CIDR, peer virtual IP, TUN)` 放行；对已配置 peer 来源在 TUN 侧增加显式 DROP 兜底，避免用户原有宽松 FORWARD 策略把 overlay 流量转到 WAN。LAN 主机返回包不会绕过网关的 NAT/转发规则。
 - **Linux 网关转发/NAT**：启动时在网关 netns/主机上确认 `lan_interface` 存在/UP/IPv4 且每个 LAN CIDR 的路由经该接口解析；必要时把 `/proc/sys/net/ipv4/ip_forward` 从 0 置为 1，并记录原值，退出时恢复。`masquerade=true` 时只对 `把授权 peer 虚拟 IP 作为源、目标为指定 LAN CIDR、出接口为 lan_interface` 的流量安装 MASQUERADE 规则；`masquerade=false` 时不安装 NAT，文档要求 LAN 主机能通过网关路由回 peer overlay 地址。
 - Linux 规则使用独立 `LTM3D-F...`/`LTM3D-N...` 链和唯一跳转，只新增本进程链、FORWARD/POSTROUTING 跳转及指定规则；不会 flush 用户已有链或设置 WAN 默认路由。所有 `iptables` 命令通过 `exec.Command` 参数数组执行，不拼接 shell；命令失败、接口不存在、路由不可达、`iptables` 缺失都会在启动/安装阶段明确报错并回滚。进程退出时删除自己的链/跳转并恢复 `ip_forward`，集成测试验证无残留。
-- **客户端自动模式**：节点在 `acquire`/`ApplyLease` 后发布自己的 LAN 路由并调用 `sync_routes`，取得 owner 为本地或 `allowed_peers` 包含本地的路由；自动把非本地 owner 的授权 CIDR 合并到对应 peer 的 `lan_routes`，重新校验有效配置，然后在 TUN 上安装 CIDR 路由（Linux `ip route replace <cidr> dev <tun>`；Windows IP Helper 非持久前缀路由）。网关自身发布的 LAN 路由不会被当成本地客户端的 TUN 路由。启动时为同时启动的网关留出短暂路由发现等待窗口；续租时若授权路由集合发生变化，节点会明确失败并清理 TUN/路由，要求重启后按新集合启动，避免保留已撤销路由。
+- **客户端自动模式**：节点在 `acquire`/`ApplyLease` 后发布自己的 LAN 路由并调用 `sync_routes`，取得当前 active 且 owner 为本地或 `allowed_peers` 包含本地的路由；自动把非本地 owner 的授权 CIDR 合并到对应 peer 的 `lan_routes`，重新校验有效配置，然后在 TUN 上安装 CIDR 路由（Linux `ip route replace <cidr> dev <tun>`；Windows IP Helper 非持久前缀路由）。网关自身发布的 LAN 路由不会被当成本地客户端的 TUN 路由。启动时只安装控制面当前返回的 active 路由；为同时启动的网关留出最多 2 秒的发现重试窗口，但窗口内不会把网关持久化旧路由当授权。续租时若授权路由集合发生变化或发现失败，节点明确失败并清理 TUN/路由，要求重启后按新集合启动，避免保留已撤销路由。
 - **静态模式**：网关继续在 top-level `lan_routes` 发布/授权；客户端可在对应 peer 的 `lan_routes` 中本地配置允许安装的 LAN CIDR。静态模式不依赖控制服务；控制服务不可用时网关转发和本机 ACL 仍按本地配置生效。客户端路由由本进程记录，退出/失败只删除本进程安装的项；不覆盖系统默认路由；未知目标在 mesh 路由表无匹配时丢弃并计数/限速日志。
 - **TUN 路由与最长前缀**：客户端路由表同时包含 peer `/32` 与 peer LAN CIDR，使用最长前缀匹配（/32、/24、/25 等）；同一前缀指向不同 peer 的冲突由配置/控制面校验拒绝，路由表遇到仍未定义的相同前缀歧义时返回无匹配，不会静默选错。网关自己的 LAN CIDR 通过 `lan_interface`/内核路由转发，不安装到自身 TUN。
 - 客户端 ACL 对 LAN 返回流量的要求：源必须属于该 gateway peer 被授权的 LAN CIDR（或 gateway 虚拟 IP），目标必须是本地虚拟 IP，且必须匹配本机已记录的有界 outbound flow（TCP/UDP 5 元组或 ICMP Echo id/seq）。没有 outbound 状态的 LAN 源包、未授权 gateway/LAN CIDR 的返回包、跨 gateway link 的 LAN 源包都丢弃；原本的 peer 服务访问、ICMP Echo、本机主动访问 peer 服务返回流量保持 P3C 行为。
-- 已建立连接最低策略：网关 ACL 对每个入站包按当前本地 `lan_routes`/`allowed_peers` 检查；网关重启/配置重载后旧连接状态消失，新连接按新配置检查。控制面撤销路由后，自动客户端在重启/重新同步时不再安装旧路由，运行中发现路由集合变化会失败并清理 TUN/路由；未重启的网关/客户端旧进程不会被控制面强拆，需要立即隔离时必须重启网关/相关客户端并删除旧路由。
+- 已建立连接最低策略：网关 ACL 对每个入站包按当前本地 `lan_routes`/`allowed_peers` 检查；网关重启/配置重载后旧连接状态消失，新连接按新配置检查。控制面撤销/网关断开/新连接尚未发布时 active 路由不再返回；自动客户端启动不会安装持久化旧路由，运行中发现 active 路由集合变化或发现失败会失败并清理 TUN/路由；未重启的网关/客户端旧进程不会被控制面强拆，需要立即隔离时必须重启网关/相关客户端并删除旧路由。
 - **Windows**：Windows 客户端支持从控制面/静态 peer `lan_routes` 安装 CIDR 前缀路由和共享 ACL；Windows 作为 LAN 网关的 IPv4 forwarding/NAT **未实现**，配置 `lan_routes` 的 Windows 节点在启动时明确报错，不会伪装成功。Windows 真实 TUN 互通仍需要管理员权限和用户提供的 `wintun.dll`。
 
 ## 手工直连（P0/P1 兼容模式）
@@ -542,8 +543,9 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - P3C 服务配置/控制面单元测试覆盖：重复服务名/端口、非法 protocol/port、服务数量上限、allowed_peers 不在成员列表/重复/包含 owner、owner 字段越权、服务发布替换/空列表撤销、服务发现仅返回 owner 或授权 peer 且不返回 allowed_peers、服务状态在拒绝/重启后的持久化、成员移除后 allowed_peers 过滤和 owner 服务清理、多网络隔离、网络服务总数上限、控制服务不可用时 ACL 独立生效。
 - P3C ACL 单元测试覆盖：源 IP 伪造、目标 IP 非本地、分片/畸形包、ICMP Echo 放行/其他 ICMP 丢弃、TCP SYN 授权/未授权/未发布端口、TCP 非 SYN 无状态丢弃、已授权 TCP 连接后续包、撤销授权后的已建立状态、UDP 授权/未授权/未发布端口、本机主动 TCP/UDP 返回流量、已授权服务返回流量、状态超时/上限/清理、未发布端口即使本机有监听仍丢弃、并发/race 和状态表上限。
 - relay 单元测试覆盖：服务端/客户端 TLS 固定公钥与自签证书、未认证客户端拒绝、非自签客户端拒绝、未注册目标拒绝、错误 peer key 拒绝、单节点单连接多会话、目标映射、会话关闭隔离、控制与帧封装、消息/帧大小、控制限流、最大连接/注册/会话、会话建立/空闲超时、会话字节预算、数据速率、队列容量、转发载荷不包含 TUN 明文、关闭后资源清理和 goroutine 检查。
-- Linux netns P3D 网关集成通过：网关 B 在真实 LAN 接口 `lan0` 上发布 `192.168.2.0/24`，A（直连）和 C（relay）获授权后可访问 LAN 主机 `192.168.2.50/.51` 的 TCP/UDP/ICMP；未发布 `192.168.3.0/24`、无默认路由的公网目标和未授权流量被丢弃；撤销 C 授权并重启后 A 仍可访问、C 强制本地路由仍被网关 ACL 拒绝；停止控制面后静态模式 A 通过本地 peer `lan_routes` 在 `masquerade=false` 下访问 LAN，C 本地配置的路由仍被网关 ACL 拒绝；网关退出后 `LTM3D-*` FORWARD/NAT 链和跳转清理、`ip_forward` 恢复原值、客户端 TUN 清理；进程、netns、LAN 服务无残留。
-- P3D 配置/控制面/路由单元测试覆盖：`lan_interface`/CIDR/保留范围/默认路由/重叠/嵌套/数量上限与 allowed_peers；最长前缀 `/16` 与 `/24`、同前缀不同网关歧义不静默选路、未知目标丢弃；网关 ACL 授权/未授权 peer、发布/未发布 LAN、源伪造；客户端 LAN 返回源地址 + outbound 状态、无状态/跨网关 LAN 源丢弃、gateway 虚拟 IP 返回、ICMP Echo id/seq、与 P3C 服务 ACL 不冲突；Linux 网关规则生成、失败回滚、链/跳转清理；控制面 route 发布/同步/撤销/持久化/owner 认证/多网关冲突/网络路由上限；Windows 网关显式未实现和客户端前缀路由行构造。
+- Linux netns P3D 网关集成通过：网关 B 在真实 LAN 接口 `lan0` 上发布 `192.168.2.0/24`，A（直连）和 C（relay）获授权后可访问 LAN 主机 `192.168.2.50/.51` 的 TCP/UDP/ICMP；未发布 `192.168.3.0/24`、无默认路由的公网目标和未授权流量被丢弃；撤销阶段确定性复现“C 在 B 重新发布前先启动并完成路由同步”：控制服务确认 B 旧连接断开后 C 未得到旧路由，B 重连发布仅允许 A 的新列表后 A 获得路由、C 不得路由；C 强制本地路由仍被网关 ACL 拒绝；停止控制面后静态模式 A 通过本地 peer `lan_routes` 在 `masquerade=false` 下访问 LAN，C 本地配置的路由仍被网关 ACL 拒绝；网关退出后 `LTM3D-*` FORWARD/NAT 链和跳转清理、`ip_forward` 恢复原值、客户端 TUN 清理；进程、netns、LAN 服务无残留。
+- P3D.1 active 路由生命周期单元测试通过：网关断开后 `sync_routes` 立即不返回其路由但持久化 metadata 保留；重连未发布前不可见；控制服务重启后仅有持久化 state、无 active，客户端不获得旧路由；重连发布新 allowed_peers 完整覆盖旧授权；新连接认证后旧连接路由隐藏且旧连接发布返回 `stale_connection`；旧连接断开不删除新连接发布；旧持久化 CIDR 不阻塞其他网关当前发布，但 active 网关重叠被拒绝；state 不含 active/connection 标记；路由过滤/多网络/成员移除/Reload 保留 active 语义不回退。
+- P3D 配置/控制面/路由单元测试覆盖：`lan_interface`/CIDR/保留范围/默认路由/重叠/嵌套/数量上限与 allowed_peers；最长前缀 `/16` 与 `/24`、同前缀不同网关歧义不静默选路、未知目标丢弃；网关 ACL 授权/未授权 peer、发布/未发布 LAN、源伪造；客户端 LAN 返回源地址 + outbound 状态、无状态/跨网关 LAN 源丢弃、gateway 虚拟 IP 返回、ICMP Echo id/seq、与 P3C 服务 ACL 不冲突；Linux 网关规则生成、失败回滚、链/跳转清理；控制面 route 发布/同步/撤销/持久化/owner 认证/多网关冲突/网络路由上限；客户端 ApplyRoutes 清除旧路由与路由集合变化检测；Windows 网关显式未实现和客户端前缀路由行构造。
 - Windows 交叉编译、`GOOS=windows go vet ./...` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/gateway/config/mesh 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
 - 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping/服务/LAN 路由（单 peer 直连/relay、多 peer、自动 IP/配置同步、服务授权或 LAN 网关）**；Windows 网关 IPv4 forwarding/NAT 明确未实现。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。
@@ -563,7 +565,7 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 多 peer 配置在打开 TUN 之前完成校验；非法 key/IP、重复项、peer 上限和 relay/force_relay 组合会明确失败，不会留下 TUN、路由或进程。
 - 控制服务使用独立 Ed25519 身份、TLS 1.3 双向认证、固定公钥 `control_key` 和独立 ALPN；节点公钥只从 TLS 连接状态取得。未授权成员不能获得虚拟 IP、成员列表或续租；服务 owner 由 TLS 身份取得；控制服务只处理 IPAM/成员/peer 同步和服务元数据，不转发 TUN、relay、E2E 或服务数据。
 - 控制面响应在打开 TUN 前再次校验：公钥/名称/IP 唯一、IP 合法且不等于本地、成员数量上限、自己出现在成员列表且 IP 与租约一致，并转换为静态 peer 配置后重新通过 P3A 校验；自动模式与静态 `peers` 互斥。
-- 控制状态文件原子写入并限制权限，只保存公钥/IP/租约/成员映射及服务元数据，不保存私钥、E2E 会话密钥或明文流量；状态和协议有网络数、成员数、地址池、保留地址、服务数、allowed_peers 数、请求/响应大小上限。
+- 控制状态文件原子写入并限制权限，只保存公钥/IP/租约/成员映射、服务元数据及网关最近发布的路由 metadata，不保存私钥、E2E 会话密钥、明文流量或 active/connection 标记；持久化路由不代表当前授权，当前 active 只绑定于网关最新控制连接，仅在内存中。状态和协议有网络数、成员数、地址池、保留地址、服务数、allowed_peers 数、请求/响应大小上限。
 - 续租失败、租约过期、成员被移除、控制响应无效或控制连接断开时，客户端清理 TUN、路由、共享 socket 和所有 peer 链路并返回错误；不做自动重连。运行中 peer 列表变化需重启节点，已建立链路不会被控制面强制拆除。
 - 服务登记以 TLS 连接身份作为 owner；节点只能替换自己的服务，`owner_public_key` 不匹配返回 `forbidden`；`allowed_peers` 只能包含当前网络成员且不能包含 owner。服务发现只返回 owner 或 `allowed_peers` 中的调用者可见的服务，不返回 `allowed_peers`；发现结果不能替代数据面 ACL。
 - 数据面 ACL 是最终强制点：源 IP 必须等于 peer 虚拟 IP，目标 IP 必须是本节点虚拟 IP；未发布端口、未授权 peer、未授权服务、分片、畸形包、非 Echo ICMP 和其他协议默认丢弃。未授权包不会写入 TUN，也不会被广播或转发给其他 peer。

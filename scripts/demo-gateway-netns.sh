@@ -579,8 +579,29 @@ expect_ping_fail "$NS_A" 8.8.8.8 "A public destination without default route"
 
 echo "--- revocation phase: B republishes route for A only; restart nodes ---"
 stop_nodes
-start_auto_nodes "$TMP/a-auto.json" "$TMP/b-revoked.json" "$TMP/c-auto.json" a2 b2 c2
+# Old routes become inactive when B's old control connection closes, before
+# any client restart. Wait for the control service to record that event.
+wait_log "$TMP/control.log" "control routes deactivated network=net-a owner=$KEY_B" 15
+# Reproduce the revocation race deterministically: C starts and finishes its
+# route sync BEFORE B reconnects/republishes. Persisted old B route metadata
+# must not be returned as active to C.
+start_node c "$NS_C" c2 "$TMP/c-auto.json"
+C_PID=$LAST_PID
+wait_log "$TMP/c2.log" "TUN ready" 30
+if ip netns exec "$NS_C" ip -4 route show 192.168.2.0/24 2>/dev/null | grep -q "dev ltmesh0"; then
+	echo "C installed the old persisted LAN route before B republished" >&2
+	exit 1
+fi
+# B reconnects and publishes the new list (allowed A only); then A starts.
+start_node b "$NS_B" b2 "$TMP/b-revoked.json"
+B_PID=$LAST_PID
+wait_log "$TMP/b2.log" "TUN ready" 30
 check_control_routes revoked
+start_node a "$NS_A" a2 "$TMP/a-auto.json"
+A_PID=$LAST_PID
+wait_peers "$TMP/a2.log" 2 75
+wait_peers "$TMP/b2.log" 2 75
+wait_peers "$TMP/c2.log" 2 75
 wait_route_installed "$NS_A" 192.168.2.0/24 "revoked A"
 if ip netns exec "$NS_C" ip -4 route show 192.168.2.0/24 2>/dev/null | grep -q "dev ltmesh0"; then
 	echo "revoked C still has an authorized LAN route" >&2

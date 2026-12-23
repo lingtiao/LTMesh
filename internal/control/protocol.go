@@ -62,6 +62,7 @@ const (
 	ErrorInvalidRoute       = "invalid_route"
 	ErrorTooManyRoutes      = "too_many_routes"
 	ErrorRouteConflict      = "route_conflict"
+	ErrorStaleConnection    = "stale_connection"
 	ErrorUnauthorizedPeer   = "unauthorized_peer"
 	ErrorInternal           = "internal_error"
 )
