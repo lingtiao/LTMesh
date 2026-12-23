@@ -26,6 +26,8 @@ import (
 const (
 	// MaxPeers bounds the number of configured peers in one node.
 	MaxPeers = 64
+	// MaxServices bounds the number of locally published services in one node.
+	MaxServices = 16
 
 	// DefaultTUN is the default TUN/Wintun adapter name.
 	DefaultTUN = "ltmesh0"
@@ -90,6 +92,15 @@ type Peer struct {
 	ForceRelay bool   `json:"force_relay,omitempty"`
 }
 
+// Service is one locally published TCP/UDP service. The owner is always the
+// local node; allowed_peers lists explicit peer public keys with access.
+type Service struct {
+	Name         string   `json:"name"`
+	Protocol     string   `json:"protocol"`
+	Port         int      `json:"port"`
+	AllowedPeers []string `json:"allowed_peers,omitempty"`
+}
+
 // Config is the node-level multi-peer configuration.
 type Config struct {
 	Name       string `json:"name"`
@@ -116,6 +127,10 @@ type Config struct {
 	ForceRelay     bool     `json:"force_relay,omitempty"`
 
 	Peers []Peer `json:"peers"`
+
+	// Services are locally published TCP/UDP services and their per-peer
+	// access lists. They are enforced by the local mesh data plane.
+	Services []Service `json:"services,omitempty"`
 
 	// AllowEmptyPeers is only set internally for a validated control-mode
 	// result whose network currently has no other members.
@@ -274,7 +289,7 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 	}
 
 	if c.ControlEnabled() {
-		return c.validateControl()
+		return c.validateControl(localKey)
 	}
 
 	localIP, err := ParseVirtualIPv4("virtual_ip", c.VirtualIP)
@@ -355,10 +370,74 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 			return fmt.Errorf("%s has no rendezvous and relay is disabled", field)
 		}
 	}
+	if err := c.validateServices(localKey, seenKeys, true); err != nil {
+		return err
+	}
 	return nil
 }
 
-func (c *Config) validateControl() error {
+func (c *Config) validateServices(localKey ed25519.PublicKey, peerKeys map[string]string, checkPeerMembership bool) error {
+	if len(c.Services) > MaxServices {
+		return fmt.Errorf("services has %d entries; maximum is %d", len(c.Services), MaxServices)
+	}
+	localKeyHex := hex.EncodeToString(localKey)
+	seenNames := make(map[string]string, len(c.Services))
+	seenEndpoints := make(map[string]string, len(c.Services))
+	for i := range c.Services {
+		service := &c.Services[i]
+		field := fmt.Sprintf("services[%d]", i)
+		service.Name = strings.TrimSpace(service.Name)
+		if err := ValidateName(field+".name", service.Name); err != nil {
+			return err
+		}
+		if previous, exists := seenNames[service.Name]; exists {
+			return fmt.Errorf("%s.name %q duplicates %s", field, service.Name, previous)
+		}
+		seenNames[service.Name] = field
+
+		service.Protocol = strings.ToLower(strings.TrimSpace(service.Protocol))
+		if service.Protocol != "tcp" && service.Protocol != "udp" {
+			return fmt.Errorf("%s.protocol must be tcp or udp, got %q", field, service.Protocol)
+		}
+		if service.Port < 1 || service.Port > 65535 {
+			return fmt.Errorf("%s.port must be 1..65535, got %d", field, service.Port)
+		}
+		endpoint := fmt.Sprintf("%s/%d", service.Protocol, service.Port)
+		if previous, exists := seenEndpoints[endpoint]; exists {
+			return fmt.Errorf("%s protocol/port %s duplicates %s", field, endpoint, previous)
+		}
+		seenEndpoints[endpoint] = field
+
+		if len(service.AllowedPeers) > MaxPeers {
+			return fmt.Errorf("%s.allowed_peers has %d entries; maximum is %d", field, len(service.AllowedPeers), MaxPeers)
+		}
+		seenPeers := make(map[string]string, len(service.AllowedPeers))
+		for j := range service.AllowedPeers {
+			peerField := fmt.Sprintf("%s.allowed_peers[%d]", field, j)
+			key, err := identity.ParsePublicKey(strings.TrimSpace(service.AllowedPeers[j]))
+			if err != nil {
+				return fmt.Errorf("%s: %w", peerField, err)
+			}
+			keyHex := hex.EncodeToString(key)
+			service.AllowedPeers[j] = keyHex
+			if keyHex == localKeyHex {
+				return fmt.Errorf("%s must not equal the local public key", peerField)
+			}
+			if previous, exists := seenPeers[keyHex]; exists {
+				return fmt.Errorf("%s duplicates %s", peerField, previous)
+			}
+			seenPeers[keyHex] = peerField
+			if checkPeerMembership {
+				if _, ok := peerKeys[keyHex]; !ok {
+					return fmt.Errorf("%s is not a configured peer", peerField)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateControl(localKey ed25519.PublicKey) error {
 	c.Control = strings.TrimSpace(c.Control)
 	c.ControlKey = strings.TrimSpace(c.ControlKey)
 	c.Network = strings.TrimSpace(c.Network)
@@ -401,6 +480,9 @@ func (c *Config) validateControl() error {
 	}
 	if !c.RendezvousEnabled() && !c.RelayEnabled() {
 		return errors.New("control mode requires rendezvous or relay for peer connectivity")
+	}
+	if err := c.validateServices(localKey, nil, false); err != nil {
+		return err
 	}
 	return nil
 }

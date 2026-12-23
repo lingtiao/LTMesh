@@ -253,6 +253,14 @@ func (p *peerState) receiveLoop(ctx context.Context, link Link) error {
 		if len(packet) == 0 {
 			continue
 		}
+		if p.node.acl != nil {
+			allowed, drop := p.node.acl.allowInbound(p, packet)
+			if !allowed {
+				p.stats.rxDrops.Add(1)
+				p.node.noteACLDrop(p, drop)
+				continue
+			}
+		}
 		if p.node.enqueueTun(packet) {
 			p.stats.rxPackets.Add(1)
 			p.stats.rxBytes.Add(uint64(len(packet)))
@@ -538,10 +546,12 @@ type Node struct {
 	peers     []*peerState
 	peerByKey map[string]*peerState
 	routes    *routingTable
+	acl       *packetACL
 	local4    [4]byte
 
-	tunWriteCh   chan []byte
-	unknownDrops atomic.Uint64
+	tunWriteCh      chan []byte
+	unknownDrops    atomic.Uint64
+	aclDropLogCount atomic.Uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -635,6 +645,7 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 		peerKeys = append(peerKeys, key)
 	}
 	node.routes = newRoutingTable(local4, node.peers)
+	node.acl = newPacketACL(local4, node.peers, cfg.Services)
 
 	dev, err := tun.Open(tun.Config{
 		Name:         cfg.TUN,
@@ -1035,7 +1046,9 @@ func (n *Node) dispatch(packet []byte) {
 		}
 		return
 	}
-	peer.enqueue(packet)
+	if peer.enqueue(packet) && n.acl != nil {
+		n.acl.observeOutbound(packet)
+	}
 }
 
 func (n *Node) sendFatal(err error) {

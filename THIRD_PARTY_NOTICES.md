@@ -9,7 +9,7 @@ components retain their own licenses:
 - golang.org/x/crypto v0.60.0 (indirect) — BSD-3-Clause
 - golang.org/x/net v0.64.0 (indirect) — BSD-3-Clause
 
-P1, P2A, P2B, P3A and P3B did not add new Go module dependencies. P1 uses the
+P1, P2A, P2B, P3A, P3B and P3C did not add new Go module dependencies. P1 uses the
 existing `golang.org/x/sys/windows` package and the Windows standard library;
 P2A uses the existing `quic-go`, `golang.org/x/sys`, and Go standard library;
 P2B uses the existing `quic-go`, `golang.org/x/sys`, and the Go standard
@@ -22,6 +22,9 @@ the existing `quic-go`, `golang.org/x/sys`, and the Go standard library's
 `encoding/json`, `crypto/tls`, `crypto/ed25519`, `os`, `path/filepath`, and
 `sync` packages for the control service's JSON configuration/state, atomic
 state replacement, mutual TLS authentication, IPAM, and member synchronization.
+P3C uses the existing `quic-go`, `golang.org/x/sys`, and Go standard library
+packages plus the Go standard library's `encoding/binary`, `log`, and `sync`
+packages for service registration/discovery and the shared stateful packet ACL.
 No new third-party code, GPL/AGPL dependency, or Wintun component is included.
 
 ## Wintun (external, optional, not included)

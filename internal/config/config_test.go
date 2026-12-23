@@ -429,6 +429,130 @@ func TestControlModeValidationAndExclusivity(t *testing.T) {
 	}
 }
 
+func TestServicesValidation(t *testing.T) {
+	local := mustIdentity(t)
+	peerB := mustIdentity(t)
+	peerC := mustIdentity(t)
+	peerOther := mustIdentity(t)
+	base := func() *Config {
+		return &Config{
+			Name:       "node-a",
+			VirtualIP:  "10.200.0.10",
+			Rendezvous: "203.0.113.10:7778",
+			ServerKey:  mustIdentity(t).PublicKeyHex(),
+			Relay:      "203.0.113.10:7779",
+			RelayKey:   mustIdentity(t).PublicKeyHex(),
+			Peers: []Peer{
+				peerFor(t, peerB, "node-b", "10.200.0.11"),
+				peerFor(t, peerC, "node-c", "10.200.0.12"),
+			},
+		}
+	}
+
+	cfg := base()
+	cfg.Services = []Service{
+		{Name: " web ", Protocol: " TCP ", Port: 8080, AllowedPeers: []string{strings.ToUpper(peerB.PublicKeyHex())}},
+		{Name: "dns-lab", Protocol: "udp", Port: 8080, AllowedPeers: []string{peerB.PublicKeyHex(), peerC.PublicKeyHex()}},
+		{Name: "private", Protocol: "tcp", Port: 9000},
+	}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("valid services rejected: %v", err)
+	}
+	if cfg.Services[0].Name != "web" || cfg.Services[0].Protocol != "tcp" || cfg.Services[0].AllowedPeers[0] != peerB.PublicKeyHex() {
+		t.Fatalf("service canonicalization = %+v", cfg.Services[0])
+	}
+	if len(cfg.Services[2].AllowedPeers) != 0 {
+		t.Fatalf("empty allowed_peers changed: %+v", cfg.Services[2])
+	}
+
+	cases := []struct {
+		name string
+		fn   func(*Config)
+	}{
+		{"invalid protocol", func(c *Config) { c.Services = []Service{{Name: "x", Protocol: "icmp", Port: 1}} }},
+		{"invalid port low", func(c *Config) { c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 0}} }},
+		{"invalid port high", func(c *Config) { c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 65536}} }},
+		{"duplicate name", func(c *Config) {
+			c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 1}, {Name: " x ", Protocol: "udp", Port: 2}}
+		}},
+		{"duplicate endpoint", func(c *Config) {
+			c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 8080}, {Name: "y", Protocol: "TCP", Port: 8080}}
+		}},
+		{"allowed peer not configured", func(c *Config) {
+			c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 8080, AllowedPeers: []string{peerOther.PublicKeyHex()}}}
+		}},
+		{"duplicate allowed peer", func(c *Config) {
+			c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 8080, AllowedPeers: []string{peerB.PublicKeyHex(), strings.ToUpper(peerB.PublicKeyHex())}}}
+		}},
+		{"local key in allowed peers", func(c *Config) {
+			c.Services = []Service{{Name: "x", Protocol: "tcp", Port: 8080, AllowedPeers: []string{local.PublicKeyHex()}}}
+		}},
+		{"too many services", func(c *Config) {
+			c.Services = make([]Service, 0, MaxServices+1)
+			for i := 0; i <= MaxServices; i++ {
+				c.Services = append(c.Services, Service{Name: "svc-" + string(rune('a'+i)), Protocol: "tcp", Port: 8000 + i})
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			tc.fn(c)
+			if err := c.Validate(local.Public); err == nil {
+				t.Fatal("invalid service config was accepted")
+			}
+		})
+	}
+}
+
+func TestServicesControlModeDefersPeerMembership(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	serverID := mustIdentity(t)
+	cfg := &Config{
+		Name:       "node-a",
+		Rendezvous: "203.0.113.10:7778",
+		ServerKey:  serverID.PublicKeyHex(),
+		Control:    "203.0.113.10:7780",
+		ControlKey: serverID.PublicKeyHex(),
+		Network:    "net-a",
+		Services: []Service{{
+			Name: "web", Protocol: "tcp", Port: 8080,
+			AllowedPeers: []string{peer.PublicKeyHex()},
+		}},
+	}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("control-mode services should defer membership: %v", err)
+	}
+
+	// The same service must be rejected once the effective peer list is known
+	// and does not contain the allowed peer.
+	effective := &Config{
+		Name:       "node-a",
+		VirtualIP:  "10.200.0.10",
+		Rendezvous: "203.0.113.10:7778",
+		ServerKey:  serverID.PublicKeyHex(),
+		Peers:      []Peer{peerFor(t, mustIdentity(t), "node-b", "10.200.0.11")},
+		Services:   cfg.Services,
+	}
+	if err := effective.Validate(local.Public); err == nil {
+		t.Fatal("effective config accepted an allowed peer outside the peer list")
+	}
+
+	bad := &Config{
+		Name:       "node-a",
+		Rendezvous: "203.0.113.10:7778",
+		ServerKey:  serverID.PublicKeyHex(),
+		Control:    "203.0.113.10:7780",
+		ControlKey: serverID.PublicKeyHex(),
+		Network:    "net-a",
+		Services:   []Service{{Name: "web", Protocol: "tcp", Port: 8080, AllowedPeers: []string{local.PublicKeyHex()}}},
+	}
+	if err := bad.Validate(local.Public); err == nil {
+		t.Fatal("control-mode service accepted the local key as a peer")
+	}
+}
+
 func TestEmptyPeersRejected(t *testing.T) {
 	local := mustIdentity(t)
 	cfg := validConfig(t, local)

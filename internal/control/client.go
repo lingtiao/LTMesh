@@ -182,6 +182,133 @@ func (c *Client) Sync(ctx context.Context, network string) ([]Member, error) {
 	return members, nil
 }
 
+// PublishServices atomically replaces this authenticated node's complete
+// service list. An empty list removes all previously registered services.
+func (c *Client) PublishServices(ctx context.Context, network string, services []Service) error {
+	requested := make([]Service, len(services))
+	for i, svc := range services {
+		requested[i] = svc
+		requested[i].OwnerPublicKey = ""
+		requested[i].AllowedPeers = append([]string(nil), svc.AllowedPeers...)
+	}
+	resp, err := c.request(ctx, Message{
+		Version:  Version,
+		Type:     TypePublishServices,
+		Network:  network,
+		Services: requested,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.Network != network {
+		return errors.New("control service publish response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return errors.New("control service publish response has the wrong node public key")
+	}
+	return nil
+}
+
+// SyncServices lists services that this node may see: services it owns and
+// services whose allowed_peers contains this node. Discovery responses do not
+// include allowed_peers and never grant data-plane access by themselves.
+func (c *Client) SyncServices(ctx context.Context, network string) ([]Service, error) {
+	resp, err := c.request(ctx, Message{
+		Version: Version,
+		Type:    TypeSyncServices,
+		Network: network,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Network != network {
+		return nil, errors.New("control service sync response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return nil, errors.New("control service sync response has the wrong node public key")
+	}
+	if len(resp.Services) > MaxNetworkServices {
+		return nil, fmt.Errorf("control service list has %d entries; maximum is %d", len(resp.Services), MaxNetworkServices)
+	}
+	normalized := make([]Service, 0, len(resp.Services))
+	seenNames := make(map[string]string, len(resp.Services))
+	seenEndpoints := make(map[string]string, len(resp.Services))
+	for i, svc := range resp.Services {
+		field := fmt.Sprintf("services[%d]", i)
+		owner, err := identity.ParsePublicKey(strings.TrimSpace(svc.OwnerPublicKey))
+		if err != nil {
+			return nil, fmt.Errorf("%s.owner_public_key: %w", field, err)
+		}
+		if len(svc.AllowedPeers) != 0 {
+			return nil, fmt.Errorf("%s unexpectedly contains allowed_peers", field)
+		}
+		name := strings.TrimSpace(svc.Name)
+		if err := config.ValidateName(field+".name", name); err != nil {
+			return nil, err
+		}
+		protocol := strings.ToLower(strings.TrimSpace(svc.Protocol))
+		if protocol != "tcp" && protocol != "udp" {
+			return nil, fmt.Errorf("%s.protocol must be tcp or udp", field)
+		}
+		if svc.Port < 1 || svc.Port > 65535 {
+			return nil, fmt.Errorf("%s.port must be 1..65535", field)
+		}
+		ownerHex := hex.EncodeToString(owner)
+		nameKey := ownerHex + "\x00" + name
+		if previous, exists := seenNames[nameKey]; exists {
+			return nil, fmt.Errorf("%s.name duplicates %s", field, previous)
+		}
+		seenNames[nameKey] = field
+		endpointKey := ownerHex + "\x00" + protocol + "/" + fmt.Sprintf("%d", svc.Port)
+		if previous, exists := seenEndpoints[endpointKey]; exists {
+			return nil, fmt.Errorf("%s duplicates service endpoint of %s", field, previous)
+		}
+		seenEndpoints[endpointKey] = field
+		normalized = append(normalized, Service{
+			OwnerPublicKey: ownerHex,
+			Name:           name,
+			Protocol:       protocol,
+			Port:           svc.Port,
+		})
+	}
+	return normalized, nil
+}
+
+// ServicesEqual reports whether two discovery lists contain the same
+// owner/name/protocol/port metadata.
+func ServicesEqual(a, b []Service) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	as := append([]Service(nil), a...)
+	bs := append([]Service(nil), b...)
+	less := func(list []Service) func(i, j int) bool {
+		return func(i, j int) bool {
+			if list[i].OwnerPublicKey != list[j].OwnerPublicKey {
+				return list[i].OwnerPublicKey < list[j].OwnerPublicKey
+			}
+			if list[i].Name != list[j].Name {
+				return list[i].Name < list[j].Name
+			}
+			if list[i].Protocol != list[j].Protocol {
+				return list[i].Protocol < list[j].Protocol
+			}
+			return list[i].Port < list[j].Port
+		}
+	}
+	sort.Slice(as, less(as))
+	sort.Slice(bs, less(bs))
+	for i := range as {
+		if as[i].OwnerPublicKey != bs[i].OwnerPublicKey ||
+			as[i].Name != bs[i].Name ||
+			as[i].Protocol != bs[i].Protocol ||
+			as[i].Port != bs[i].Port {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) parseLeaseResponse(network string, resp Message) (Lease, []Member, error) {
 	if resp.Network != network {
 		return Lease{}, nil, errors.New("control lease response has the wrong network")

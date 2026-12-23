@@ -83,10 +83,35 @@ func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identi
 		return fmt.Errorf("control sync network %s: %w", network, err)
 	}
 	log.Printf("control lease network=%s virtual_ip=%s lease_ttl=%s members=%d", network, lease.VirtualIP, lease.TTL, len(members))
-	return runWithControl(ctx, effective, id, ctrl, network, lease, members, wintunDLL)
+	if err := ctrl.PublishServices(ctx, network, controlServicesFromConfig(effective.Services)); err != nil {
+		return fmt.Errorf("publish control services network %s: %w", network, err)
+	}
+	discovered, err := ctrl.SyncServices(ctx, network)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("control service discovery unavailable network=%s: %v", network, err)
+		}
+		discovered = nil
+	} else {
+		log.Printf("control services discovered network=%s count=%d", network, len(discovered))
+	}
+	return runWithControl(ctx, effective, id, ctrl, network, lease, members, discovered, wintunDLL)
 }
 
-func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, wintunDLL string) error {
+func controlServicesFromConfig(services []config.Service) []control.Service {
+	converted := make([]control.Service, 0, len(services))
+	for _, svc := range services {
+		converted = append(converted, control.Service{
+			Name:         svc.Name,
+			Protocol:     svc.Protocol,
+			Port:         svc.Port,
+			AllowedPeers: append([]string(nil), svc.AllowedPeers...),
+		})
+	}
+	return converted
+}
+
+func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, wintunDLL string) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	meshErrCh := make(chan error, 1)
@@ -95,7 +120,7 @@ func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}()
 	controlErrCh := make(chan error, 1)
 	go func() {
-		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members)
+		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members, services)
 	}()
 
 	select {
@@ -116,7 +141,7 @@ func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}
 }
 
-func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member) error {
+func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service) error {
 	for {
 		interval := controlRenewInterval(lease.TTL)
 		timer := time.NewTimer(interval)
@@ -144,6 +169,15 @@ func renewControlLoop(ctx context.Context, ctrl *control.Client, network string,
 			members = nextMembers
 		}
 		lease = nextLease
+		nextServices, discoveryErr := ctrl.SyncServices(ctx, network)
+		if discoveryErr != nil {
+			if ctx.Err() == nil {
+				log.Printf("control service discovery failed: %v", discoveryErr)
+			}
+		} else if !control.ServicesEqual(services, nextServices) {
+			log.Printf("control service metadata changed; local ACL remains authoritative (discovered=%d)", len(nextServices))
+			services = nextServices
+		}
 	}
 }
 

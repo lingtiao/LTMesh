@@ -709,6 +709,379 @@ func TestProtocolLimitsErrorsAndMalformed(t *testing.T) {
 	}
 }
 
+func serviceIndex(services []Service) map[string]Service {
+	out := make(map[string]Service, len(services))
+	for _, svc := range services {
+		out[svc.OwnerPublicKey+"|"+svc.Name] = svc
+	}
+	return out
+}
+
+func TestServicesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
+	idA, idB, idC, idD := mustIdentity(t), mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	cfg := testControlConfig(300, idA, idB, idC)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	ctx := testContext(t)
+	srv1 := newControlServer(t, cfg, statePath)
+	clientA := dialTestClient(t, srv1, idA)
+	clientB := dialTestClient(t, srv1, idB)
+	clientC := dialTestClient(t, srv1, idC)
+	clientD := dialTestClient(t, srv1, idD)
+
+	bServices := []Service{
+		{Name: "web", Protocol: "tcp", Port: 8080, AllowedPeers: []string{idA.PublicKeyHex()}},
+		{Name: "dns-lab", Protocol: "udp", Port: 5353, AllowedPeers: []string{idA.PublicKeyHex(), idC.PublicKeyHex()}},
+		{Name: "private", Protocol: "tcp", Port: 7070},
+	}
+	if err := clientB.PublishServices(ctx, "net-a", bServices); err != nil {
+		t.Fatalf("publish B services: %v", err)
+	}
+	if err := clientA.PublishServices(ctx, "net-a", []Service{{
+		Name: "api", Protocol: "tcp", Port: 9090, AllowedPeers: []string{idB.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("publish A services: %v", err)
+	}
+
+	discoveredA, err := clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexA := serviceIndex(discoveredA)
+	for _, key := range []string{idB.PublicKeyHex() + "|web", idB.PublicKeyHex() + "|dns-lab", idA.PublicKeyHex() + "|api"} {
+		if _, ok := indexA[key]; !ok {
+			t.Fatalf("A discovery missing %s: %+v", key, discoveredA)
+		}
+	}
+	if _, ok := indexA[idB.PublicKeyHex()+"|private"]; ok {
+		t.Fatal("A discovery leaked B's private service")
+	}
+	for _, svc := range discoveredA {
+		if len(svc.AllowedPeers) != 0 {
+			t.Fatalf("discovery leaked allowed_peers: %+v", svc)
+		}
+	}
+
+	discoveredC, err := clientC.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexC := serviceIndex(discoveredC)
+	if _, ok := indexC[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatalf("C discovery missing allowed dns-lab: %+v", discoveredC)
+	}
+	if _, ok := indexC[idB.PublicKeyHex()+"|web"]; ok {
+		t.Fatal("C discovery leaked B's web service")
+	}
+	if _, ok := indexC[idA.PublicKeyHex()+"|api"]; ok {
+		t.Fatal("C discovery leaked A's api service")
+	}
+
+	discoveredB, err := clientB.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexB := serviceIndex(discoveredB)
+	for _, key := range []string{idB.PublicKeyHex() + "|web", idB.PublicKeyHex() + "|dns-lab", idB.PublicKeyHex() + "|private", idA.PublicKeyHex() + "|api"} {
+		if _, ok := indexB[key]; !ok {
+			t.Fatalf("B discovery missing %s: %+v", key, discoveredB)
+		}
+	}
+	if _, err := clientD.SyncServices(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("outsider service sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+
+	state, err := loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Networks["net-a"].Services[idB.PublicKeyHex()]) != 3 {
+		t.Fatalf("state B services = %+v", state.Networks["net-a"].Services[idB.PublicKeyHex()])
+	}
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []*identity.Identity{idA, idB, idC} {
+		if bytes.Contains(data, []byte(hex.EncodeToString(id.Private))) {
+			t.Fatal("service state contains a private key")
+		}
+	}
+
+	// Owner disconnect does not silently revoke persisted metadata; the owner
+	// replaces it on restart. An empty publish removes all old services.
+	_ = clientB.Close()
+	discoveredA, err = clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idB.PublicKeyHex()+"|web"]; !ok {
+		t.Fatal("owner disconnect unexpectedly removed persisted service metadata")
+	}
+	clientB = dialTestClient(t, srv1, idB)
+	if err := clientB.PublishServices(ctx, "net-a", nil); err != nil {
+		t.Fatalf("empty publish: %v", err)
+	}
+	discoveredA, err = clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idB.PublicKeyHex()+"|web"]; ok {
+		t.Fatal("empty publish left an old service visible")
+	}
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Networks["net-a"].Services[idB.PublicKeyHex()]) != 0 {
+		t.Fatalf("empty publish left state services: %+v", state.Networks["net-a"].Services[idB.PublicKeyHex()])
+	}
+
+	// Republish a replacement list; old services must not remain.
+	if err := clientB.PublishServices(ctx, "net-a", []Service{{
+		Name: "dns-lab", Protocol: "udp", Port: 5353, AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("replacement publish: %v", err)
+	}
+	discoveredA, err = clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexA = serviceIndex(discoveredA)
+	if _, ok := indexA[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatal("replacement service missing")
+	}
+	if _, ok := indexA[idB.PublicKeyHex()+"|web"]; ok {
+		t.Fatal("replacement left old web service")
+	}
+
+	// Owner field cannot be used to modify another node's services.
+	_, err = clientB.request(ctx, Message{
+		Version: Version, Type: TypePublishServices, Network: "net-a",
+		OwnerPublicKey: idA.PublicKeyHex(),
+		Services:       []Service{{Name: "hijack", Protocol: "tcp", Port: 9999}},
+	})
+	if errorCode(err) != ErrorForbidden {
+		t.Fatalf("owner mismatch code = %q, want %q", errorCode(err), ErrorForbidden)
+	}
+	discoveredA, err = clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idA.PublicKeyHex()+"|hijack"]; ok {
+		t.Fatal("owner mismatch modified another node's services")
+	}
+
+	invalid := []struct {
+		name     string
+		services []Service
+		code     string
+	}{
+		{"duplicate name", []Service{{Name: "x", Protocol: "tcp", Port: 1}, {Name: "x", Protocol: "udp", Port: 2}}, ErrorInvalidService},
+		{"duplicate endpoint", []Service{{Name: "x", Protocol: "tcp", Port: 1}, {Name: "y", Protocol: "tcp", Port: 1}}, ErrorInvalidService},
+		{"bad protocol", []Service{{Name: "x", Protocol: "icmp", Port: 1}}, ErrorInvalidService},
+		{"bad port", []Service{{Name: "x", Protocol: "tcp", Port: 0}}, ErrorInvalidService},
+		{"unknown allowed peer", []Service{{Name: "x", Protocol: "tcp", Port: 1, AllowedPeers: []string{idD.PublicKeyHex()}}}, ErrorUnauthorizedPeer},
+		{"duplicate allowed peer", []Service{{Name: "x", Protocol: "tcp", Port: 1, AllowedPeers: []string{idA.PublicKeyHex(), idA.PublicKeyHex()}}}, ErrorInvalidService},
+		{"owner in allowed peers", []Service{{Name: "x", Protocol: "tcp", Port: 1, AllowedPeers: []string{idB.PublicKeyHex()}}}, ErrorUnauthorizedPeer},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := clientB.PublishServices(ctx, "net-a", tc.services); errorCode(err) != tc.code {
+				t.Fatalf("error code = %q, want %q (err=%v)", errorCode(err), tc.code, err)
+			}
+		})
+	}
+	tooMany := make([]Service, 0, config.MaxServices+1)
+	for i := 0; i <= config.MaxServices; i++ {
+		tooMany = append(tooMany, Service{Name: fmt.Sprintf("svc-%d", i), Protocol: "tcp", Port: 8000 + i})
+	}
+	if err := clientB.PublishServices(ctx, "net-a", tooMany); errorCode(err) != ErrorTooManyServices {
+		t.Fatalf("too many services code = %q, want %q", errorCode(err), ErrorTooManyServices)
+	}
+	// Rejected publishes must leave the previous service set intact.
+	discoveredA, err = clientA.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatal("rejected publish removed the previous service")
+	}
+
+	// Restart the control service; service metadata persists.
+	if err := srv1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := newControlServer(t, cfg, statePath)
+	clientA2 := dialTestClient(t, srv2, idA)
+	clientB2 := dialTestClient(t, srv2, idB)
+	clientC2 := dialTestClient(t, srv2, idC)
+	discoveredA, err = clientA2.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatal("service metadata did not survive control restart")
+	}
+	if _, err := clientB2.SyncServices(ctx, "net-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Removing a member filters it out of allowed_peers and revokes its
+	// service discovery access; removing the owner drops its services.
+	cfgWithoutA := cfg
+	cfgWithoutA.Networks = append([]NetworkConfig(nil), cfg.Networks...)
+	cfgWithoutA.Networks[0].Members = append([]MemberConfig(nil), cfg.Networks[0].Members[1:]...)
+	if err := srv2.Reload(cfgWithoutA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientA2.SyncServices(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed member service sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	discoveredC, err = clientC2.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredC)[idB.PublicKeyHex()+"|dns-lab"]; ok {
+		t.Fatal("removed allowed peer still saw the service")
+	}
+	discoveredB, err = clientB2.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredB)[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatal("owner lost its own service after allowed peer removal")
+	}
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Networks["net-a"].Services[idB.PublicKeyHex()]) != 1 ||
+		len(state.Networks["net-a"].Services[idB.PublicKeyHex()][0].AllowedPeers) != 0 {
+		t.Fatalf("removed allowed peer remained in state: %+v", state.Networks["net-a"].Services[idB.PublicKeyHex()])
+	}
+	if err := clientB2.PublishServices(ctx, "net-a", []Service{{
+		Name: "dns-lab", Protocol: "udp", Port: 5353, AllowedPeers: []string{idC.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	discoveredC, err = clientC2.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredC)[idB.PublicKeyHex()+"|dns-lab"]; !ok {
+		t.Fatal("newly authorized peer did not see the service")
+	}
+
+	cfgWithoutB := cfg
+	cfgWithoutB.Networks = append([]NetworkConfig(nil), cfg.Networks...)
+	cfgWithoutB.Networks[0].Members = []MemberConfig{
+		cfg.Networks[0].Members[0],
+		cfg.Networks[0].Members[2],
+	}
+	if err := srv2.Reload(cfgWithoutB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientB2.SyncServices(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed owner service sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	discoveredC, err = clientC2.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredC)[idB.PublicKeyHex()+"|dns-lab"]; ok {
+		t.Fatal("removed owner's service remained visible")
+	}
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Networks["net-a"].Services[idB.PublicKeyHex()]) != 0 {
+		t.Fatalf("removed owner's service remained in state: %+v", state.Networks["net-a"].Services[idB.PublicKeyHex()])
+	}
+}
+
+func TestServicesNetworkIsolationAndLimits(t *testing.T) {
+	idA, idB, idC := mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	cfg := Config{
+		LeaseTTLSeconds: 300,
+		Networks: []NetworkConfig{
+			{
+				ID: "net-a", Name: "Network A", CIDR: "10.200.0.0/24",
+				PoolStart: "10.200.0.10", PoolEnd: "10.200.0.20",
+				Members: []MemberConfig{
+					{Name: "node-a", PublicKey: idA.PublicKeyHex()},
+					{Name: "node-b", PublicKey: idB.PublicKeyHex()},
+				},
+			},
+			{
+				ID: "net-b", Name: "Network B", CIDR: "10.201.0.0/24",
+				PoolStart: "10.201.0.10", PoolEnd: "10.201.0.20",
+				Members: []MemberConfig{
+					{Name: "node-a", PublicKey: idA.PublicKeyHex()},
+					{Name: "node-c", PublicKey: idC.PublicKeyHex()},
+				},
+			},
+		},
+	}
+	srv := newControlServer(t, cfg, filepath.Join(t.TempDir(), "state.json"))
+	ctx := testContext(t)
+	clientA := dialTestClient(t, srv, idA)
+	clientB := dialTestClient(t, srv, idB)
+	clientC := dialTestClient(t, srv, idC)
+	if err := clientA.PublishServices(ctx, "net-a", []Service{{
+		Name: "api", Protocol: "tcp", Port: 8080, AllowedPeers: []string{idB.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	discoveredB, err := clientB.SyncServices(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredB)[idA.PublicKeyHex()+"|api"]; !ok {
+		t.Fatal("net-a service missing for authorized member")
+	}
+	discoveredA, err := clientA.SyncServices(ctx, "net-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serviceIndex(discoveredA)[idA.PublicKeyHex()+"|api"]; ok {
+		t.Fatal("net-a service leaked into net-b")
+	}
+	if _, err := clientB.SyncServices(ctx, "net-b"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("cross-network service sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	if _, err := clientC.SyncServices(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("cross-network service sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+}
+
+func TestServicesNetworkLimit(t *testing.T) {
+	ids := make([]*identity.Identity, 17)
+	for i := range ids {
+		ids[i] = mustIdentity(t)
+	}
+	cfg := testControlConfig(300, ids...)
+	srv := newControlServer(t, cfg, filepath.Join(t.TempDir(), "state.json"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clients := make([]*Client, len(ids))
+	for i, id := range ids {
+		clients[i] = dialTestClient(t, srv, id)
+	}
+	for i := 0; i < 16; i++ {
+		services := make([]Service, 0, config.MaxServices)
+		for j := 0; j < config.MaxServices; j++ {
+			services = append(services, Service{Name: fmt.Sprintf("svc-%d", j), Protocol: "tcp", Port: 8000 + j})
+		}
+		if err := clients[i].PublishServices(ctx, "net-a", services); err != nil {
+			t.Fatalf("owner %d publish: %v", i, err)
+		}
+	}
+	if err := clients[16].PublishServices(ctx, "net-a", []Service{{Name: "overflow", Protocol: "tcp", Port: 9000}}); errorCode(err) != ErrorTooManyServices {
+		t.Fatalf("network service limit code = %q, want %q", errorCode(err), ErrorTooManyServices)
+	}
+}
+
 func TestApplyLeaseValidationAndStaticCompatibility(t *testing.T) {
 	idA, idB := mustIdentity(t), mustIdentity(t)
 	cfg := config.Config{
@@ -757,5 +1130,18 @@ func TestApplyLeaseValidationAndStaticCompatibility(t *testing.T) {
 	badLease.PublicKey = idB.PublicKeyHex()
 	if _, err := ApplyLease(&cfg, idA.Public, badLease, members); err == nil {
 		t.Fatal("lease for another public key was accepted")
+	}
+
+	cfgWithService := cfg
+	cfgWithService.Services = []config.Service{{
+		Name: "web", Protocol: "tcp", Port: 8080, AllowedPeers: []string{idB.PublicKeyHex()},
+	}}
+	if _, err := ApplyLease(&cfgWithService, idA.Public, lease, members); err != nil {
+		t.Fatalf("service with synced allowed peer rejected: %v", err)
+	}
+	idC := mustIdentity(t)
+	cfgWithService.Services[0].AllowedPeers = []string{idC.PublicKeyHex()}
+	if _, err := ApplyLease(&cfgWithService, idA.Public, lease, members); err == nil {
+		t.Fatal("service allowed peer outside synced members was accepted")
 	}
 }

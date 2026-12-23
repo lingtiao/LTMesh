@@ -26,17 +26,21 @@ const (
 	MaxPoolSize = 65536
 	// MaxReserved bounds reserved addresses per network.
 	MaxReserved = 1024
+	// MaxNetworkServices bounds registered services across all owners in one network.
+	MaxNetworkServices = 256
 
-	maxRequestBytes  = 4096
-	maxResponseBytes = 64 << 10
+	maxRequestBytes  = 128 << 10
+	maxResponseBytes = 256 << 10
 	maxConfigBytes   = 1 << 20
 	maxStateBytes    = 4 << 20
 )
 
 const (
-	TypeAcquire = "acquire"
-	TypeRenew   = "renew"
-	TypeSync    = "sync"
+	TypeAcquire         = "acquire"
+	TypeRenew           = "renew"
+	TypeSync            = "sync"
+	TypePublishServices = "publish_services"
+	TypeSyncServices    = "sync_services"
 )
 
 const (
@@ -48,6 +52,10 @@ const (
 	ErrorInvalidPreferred   = "invalid_preferred_ip"
 	ErrorLeaseExpired       = "lease_expired"
 	ErrorPoolExhausted      = "pool_exhausted"
+	ErrorForbidden          = "forbidden"
+	ErrorInvalidService     = "invalid_service"
+	ErrorTooManyServices    = "too_many_services"
+	ErrorUnauthorizedPeer   = "unauthorized_peer"
 	ErrorInternal           = "internal_error"
 )
 
@@ -56,6 +64,18 @@ type Member struct {
 	PublicKey string `json:"public_key"`
 	Name      string `json:"name"`
 	VirtualIP string `json:"virtual_ip"`
+}
+
+// Service is one owner-published TCP/UDP service. In publish requests the
+// owner is derived from the authenticated TLS connection; OwnerPublicKey may
+// only be empty or equal to the caller. Discovery responses set
+// OwnerPublicKey and omit AllowedPeers.
+type Service struct {
+	OwnerPublicKey string   `json:"owner_public_key,omitempty"`
+	Name           string   `json:"name"`
+	Protocol       string   `json:"protocol"`
+	Port           int      `json:"port"`
+	AllowedPeers   []string `json:"allowed_peers,omitempty"`
 }
 
 // Lease is a client's assigned virtual IP and lease window.
@@ -69,18 +89,20 @@ type Lease struct {
 
 // Message is one control request or response.
 type Message struct {
-	Version            int      `json:"version"`
-	Type               string   `json:"type"`
-	Network            string   `json:"network,omitempty"`
-	PreferredVirtualIP string   `json:"preferred_virtual_ip,omitempty"`
-	PublicKey          string   `json:"public_key,omitempty"`
-	VirtualIP          string   `json:"virtual_ip,omitempty"`
-	LeaseTTLSeconds    int      `json:"lease_ttl_seconds,omitempty"`
-	LeaseExpiresAt     int64    `json:"lease_expires_at,omitempty"`
-	Members            []Member `json:"members,omitempty"`
-	OK                 bool     `json:"ok,omitempty"`
-	ErrorCode          string   `json:"error_code,omitempty"`
-	Error              string   `json:"error,omitempty"`
+	Version            int       `json:"version"`
+	Type               string    `json:"type"`
+	Network            string    `json:"network,omitempty"`
+	PreferredVirtualIP string    `json:"preferred_virtual_ip,omitempty"`
+	PublicKey          string    `json:"public_key,omitempty"`
+	VirtualIP          string    `json:"virtual_ip,omitempty"`
+	LeaseTTLSeconds    int       `json:"lease_ttl_seconds,omitempty"`
+	LeaseExpiresAt     int64     `json:"lease_expires_at,omitempty"`
+	Members            []Member  `json:"members,omitempty"`
+	OwnerPublicKey     string    `json:"owner_public_key,omitempty"`
+	Services           []Service `json:"services,omitempty"`
+	OK                 bool      `json:"ok,omitempty"`
+	ErrorCode          string    `json:"error_code,omitempty"`
+	Error              string    `json:"error,omitempty"`
 }
 
 // Error is a typed control-plane error.
@@ -140,6 +162,11 @@ func ReadMessage(r io.Reader, maxBytes int) (Message, error) {
 		return Message{}, errors.New("empty control message")
 	}
 	if uint64(n) > uint64(maxBytes) {
+		// Drain a bounded oversized payload so a peer that is still writing can
+		// finish and read the error response. Never drain an unbounded length.
+		if uint64(n) <= uint64(maxBytes)*2 {
+			_, _ = io.CopyN(io.Discard, r, int64(n))
+		}
 		return Message{}, fmt.Errorf("control message is %d bytes; maximum is %d", n, maxBytes)
 	}
 	data := make([]byte, int(n))

@@ -19,13 +19,21 @@ type stateFile struct {
 }
 
 type stateNetwork struct {
-	Leases map[string]stateLease `json:"leases"`
+	Leases   map[string]stateLease     `json:"leases"`
+	Services map[string][]stateService `json:"services,omitempty"`
 }
 
 type stateLease struct {
 	Name      string `json:"name"`
 	VirtualIP string `json:"virtual_ip"`
 	ExpiresAt int64  `json:"expires_at"`
+}
+
+type stateService struct {
+	Name         string   `json:"name"`
+	Protocol     string   `json:"protocol"`
+	Port         int      `json:"port"`
+	AllowedPeers []string `json:"allowed_peers,omitempty"`
 }
 
 func newStateFile() *stateFile {
@@ -73,8 +81,11 @@ func loadState(path string) (*stateFile, error) {
 	for id, network := range state.Networks {
 		if network.Leases == nil {
 			network.Leases = make(map[string]stateLease)
-			state.Networks[id] = network
 		}
+		if network.Services == nil {
+			network.Services = make(map[string][]stateService)
+		}
+		state.Networks[id] = network
 	}
 	return &state, nil
 }

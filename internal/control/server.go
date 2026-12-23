@@ -31,9 +31,10 @@ type lease struct {
 }
 
 type networkRuntime struct {
-	parsed *parsedNetwork
-	leases map[string]*lease
-	byIP   map[uint32]string
+	parsed   *parsedNetwork
+	leases   map[string]*lease
+	byIP     map[uint32]string
+	services map[string][]Service
 }
 
 type leaseSeed struct {
@@ -88,7 +89,8 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 		return nil, err
 	}
 	seeds := seedsFromState(state)
-	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, time.Now())
+	serviceSeeds := serviceSeedsFromState(state)
+	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +204,8 @@ func (s *Server) Reload(cfg Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seeds := seedsFromRuntimes(s.networks)
-	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, time.Now())
+	serviceSeeds := serviceSeedsFromRuntimes(s.networks)
+	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, time.Now())
 	if err != nil {
 		return err
 	}
@@ -339,6 +342,26 @@ func (s *Server) handleRequest(pubHex string, req Message) Message {
 		resp.PublicKey = pubHex
 		resp.Members = members
 		return resp
+	case TypePublishServices:
+		if err := s.publishServices(pubHex, req.Network, req.OwnerPublicKey, req.Services); err != nil {
+			setControlError(&resp, err)
+			return resp
+		}
+		resp.OK = true
+		resp.Network = req.Network
+		resp.PublicKey = pubHex
+		return resp
+	case TypeSyncServices:
+		services, err := s.syncServices(pubHex, req.Network)
+		if err != nil {
+			setControlError(&resp, err)
+			return resp
+		}
+		resp.OK = true
+		resp.Network = req.Network
+		resp.PublicKey = pubHex
+		resp.Services = services
+		return resp
 	default:
 		resp.ErrorCode = ErrorUnknownRequest
 		resp.Error = fmt.Sprintf("unknown control request %q", req.Type)
@@ -451,10 +474,96 @@ func (s *Server) syncMembers(pubHex, network string) ([]Member, error) {
 	return netState.membersLocked(), nil
 }
 
+func (s *Server) publishServices(pubHex, network, requestedOwner string, services []Service) error {
+	if requestedOwner != "" && requestedOwner != pubHex {
+		return errorMessage(ErrorForbidden, "owner_public_key does not match the authenticated client")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	netState, ok := s.networks[network]
+	if !ok {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, authorized := netState.parsed.members[pubHex]; !authorized {
+		return errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
+	}
+	normalized, err := normalizeServiceList(pubHex, services, netState.parsed.members, true)
+	if err != nil {
+		return err
+	}
+	total := len(normalized)
+	for owner, list := range netState.services {
+		if owner != pubHex {
+			total += len(list)
+		}
+	}
+	if total > MaxNetworkServices {
+		return errorMessage(ErrorTooManyServices, fmt.Sprintf("network would have %d services; maximum is %d", total, MaxNetworkServices))
+	}
+	old, hadOld := netState.services[pubHex]
+	if len(normalized) == 0 {
+		delete(netState.services, pubHex)
+	} else {
+		netState.services[pubHex] = normalized
+	}
+	if err := s.persistLocked(); err != nil {
+		if hadOld {
+			netState.services[pubHex] = old
+		} else {
+			delete(netState.services, pubHex)
+		}
+		return fmt.Errorf("persist published services: %w", err)
+	}
+	log.Printf("control services published network=%s owner=%s count=%d", network, pubHex, len(normalized))
+	return nil
+}
+
+func (s *Server) syncServices(pubHex, network string) ([]Service, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	netState, ok := s.networks[network]
+	if !ok {
+		return nil, errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, authorized := netState.parsed.members[pubHex]; !authorized {
+		return nil, errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
+	}
+	views := make([]Service, 0)
+	for owner, list := range netState.services {
+		for _, svc := range list {
+			if owner != pubHex && !serviceAllows(svc, pubHex) {
+				continue
+			}
+			views = append(views, Service{
+				OwnerPublicKey: owner,
+				Name:           svc.Name,
+				Protocol:       svc.Protocol,
+				Port:           svc.Port,
+			})
+		}
+	}
+	sort.Slice(views, func(i, j int) bool {
+		if views[i].OwnerPublicKey != views[j].OwnerPublicKey {
+			return views[i].OwnerPublicKey < views[j].OwnerPublicKey
+		}
+		if views[i].Name != views[j].Name {
+			return views[i].Name < views[j].Name
+		}
+		if views[i].Protocol != views[j].Protocol {
+			return views[i].Protocol < views[j].Protocol
+		}
+		return views[i].Port < views[j].Port
+	})
+	return views, nil
+}
+
 func (s *Server) persistLocked() error {
 	state := &stateFile{Version: stateVersion, Networks: make(map[string]stateNetwork, len(s.networks))}
 	for id, rt := range s.networks {
-		sn := stateNetwork{Leases: make(map[string]stateLease, len(rt.leases))}
+		sn := stateNetwork{
+			Leases:   make(map[string]stateLease, len(rt.leases)),
+			Services: make(map[string][]stateService, len(rt.services)),
+		}
 		for key, leaseEntry := range rt.leases {
 			member, ok := rt.parsed.members[key]
 			if !ok {
@@ -465,6 +574,21 @@ func (s *Server) persistLocked() error {
 				VirtualIP: uint32ToIP(leaseEntry.ip).String(),
 				ExpiresAt: leaseEntry.expiresAt.Unix(),
 			}
+		}
+		for owner, list := range rt.services {
+			if _, ok := rt.parsed.members[owner]; !ok || len(list) == 0 {
+				continue
+			}
+			stateList := make([]stateService, 0, len(list))
+			for _, svc := range list {
+				stateList = append(stateList, stateService{
+					Name:         svc.Name,
+					Protocol:     svc.Protocol,
+					Port:         svc.Port,
+					AllowedPeers: append([]string(nil), svc.AllowedPeers...),
+				})
+			}
+			sn.Services[owner] = stateList
 		}
 		state.Networks[id] = sn
 	}
@@ -552,7 +676,46 @@ func seedsFromRuntimes(networks map[string]*networkRuntime) map[string]map[strin
 	return seeds
 }
 
-func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Duration, seeds map[string]map[string]leaseSeed, now time.Time) (map[string]*networkRuntime, error) {
+func serviceSeedsFromState(state *stateFile) map[string]map[string][]Service {
+	seeds := make(map[string]map[string][]Service, len(state.Networks))
+	for networkID, network := range state.Networks {
+		networkSeeds := make(map[string][]Service, len(network.Services))
+		for owner, list := range network.Services {
+			converted := make([]Service, 0, len(list))
+			for _, svc := range list {
+				converted = append(converted, Service{
+					OwnerPublicKey: owner,
+					Name:           svc.Name,
+					Protocol:       svc.Protocol,
+					Port:           svc.Port,
+					AllowedPeers:   append([]string(nil), svc.AllowedPeers...),
+				})
+			}
+			networkSeeds[owner] = converted
+		}
+		seeds[networkID] = networkSeeds
+	}
+	return seeds
+}
+
+func serviceSeedsFromRuntimes(networks map[string]*networkRuntime) map[string]map[string][]Service {
+	seeds := make(map[string]map[string][]Service, len(networks))
+	for id, rt := range networks {
+		networkSeeds := make(map[string][]Service, len(rt.services))
+		for owner, list := range rt.services {
+			converted := make([]Service, len(list))
+			for i, svc := range list {
+				converted[i] = svc
+				converted[i].AllowedPeers = append([]string(nil), svc.AllowedPeers...)
+			}
+			networkSeeds[owner] = converted
+		}
+		seeds[id] = networkSeeds
+	}
+	return seeds
+}
+
+func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Duration, seeds map[string]map[string]leaseSeed, serviceSeeds map[string]map[string][]Service, now time.Time) (map[string]*networkRuntime, error) {
 	runtimes := make(map[string]*networkRuntime, len(order))
 	for _, id := range order {
 		pn, ok := parsed[id]
@@ -560,9 +723,34 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			return nil, fmt.Errorf("network %q is missing", id)
 		}
 		rt := &networkRuntime{
-			parsed: pn,
-			leases: make(map[string]*lease, len(pn.members)),
-			byIP:   make(map[uint32]string, len(pn.members)),
+			parsed:   pn,
+			leases:   make(map[string]*lease, len(pn.members)),
+			byIP:     make(map[uint32]string, len(pn.members)),
+			services: make(map[string][]Service),
+		}
+		serviceOwners := make([]string, 0, len(serviceSeeds[id]))
+		for owner := range serviceSeeds[id] {
+			serviceOwners = append(serviceOwners, owner)
+		}
+		sort.Strings(serviceOwners)
+		totalServices := 0
+		for _, owner := range serviceOwners {
+			if _, authorized := pn.members[owner]; !authorized {
+				continue
+			}
+			normalized, err := normalizeServiceList(owner, serviceSeeds[id][owner], pn.members, false)
+			if err != nil || len(normalized) == 0 {
+				continue
+			}
+			remaining := MaxNetworkServices - totalServices
+			if remaining <= 0 {
+				break
+			}
+			if len(normalized) > remaining {
+				normalized = normalized[:remaining]
+			}
+			rt.services[owner] = normalized
+			totalServices += len(normalized)
 		}
 		networkSeeds := seeds[id]
 		// Preserve valid unexpired leases for still-authorized members.
