@@ -21,6 +21,9 @@ type Config struct {
 	PeerIPs   []string
 	MTU       int
 	WintunDLL string // Windows only: optional path to the user-supplied wintun.dll
+	// AllowNoPeers permits a local-only TUN (used by a control-mode network
+	// whose current member list has no other peer).
+	AllowNoPeers bool
 }
 
 func peerIPStrings(cfg Config) ([]string, error) {
@@ -48,7 +51,7 @@ func peerIPStrings(cfg Config) ([]string, error) {
 			return nil, err
 		}
 	}
-	if len(peers) == 0 {
+	if len(peers) == 0 && !cfg.AllowNoPeers {
 		return nil, errors.New("local IP and peer IP are required")
 	}
 	return peers, nil

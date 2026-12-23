@@ -237,10 +237,14 @@ func normalizeWindowsConfig(cfg Config) (windowsConfig, error) {
 		seen[key] = struct{}{}
 		peerIPs = append(peerIPs, peerIP)
 	}
-	if len(peerIPs) == 0 {
+	if len(peerIPs) == 0 && !cfg.AllowNoPeers {
 		return windowsConfig{}, errors.New("--peer-ip is required")
 	}
-	return windowsConfig{name: name, localIP: localIP, peerIP: peerIPs[0], peerIPs: peerIPs, mtu: mtu}, nil
+	var firstPeer net.IP
+	if len(peerIPs) > 0 {
+		firstPeer = peerIPs[0]
+	}
+	return windowsConfig{name: name, localIP: localIP, peerIP: firstPeer, peerIPs: peerIPs, mtu: mtu}, nil
 }
 
 func parseVirtualIPv4(field, value string) (net.IP, error) {

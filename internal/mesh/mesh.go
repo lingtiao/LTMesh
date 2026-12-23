@@ -561,7 +561,9 @@ func Run(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunD
 	if err != nil {
 		return err
 	}
-	return node.Run(ctx)
+	runErr := node.Run(ctx)
+	closeErr := node.Close()
+	return errors.Join(runErr, closeErr)
 }
 
 func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string) (*Node, error) {
@@ -635,11 +637,12 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 	node.routes = newRoutingTable(local4, node.peers)
 
 	dev, err := tun.Open(tun.Config{
-		Name:      cfg.TUN,
-		LocalIP:   cfg.VirtualIP,
-		PeerIPs:   peerIPs,
-		MTU:       cfg.MTU,
-		WintunDLL: wintunDLL,
+		Name:         cfg.TUN,
+		LocalIP:      cfg.VirtualIP,
+		PeerIPs:      peerIPs,
+		MTU:          cfg.MTU,
+		WintunDLL:    wintunDLL,
+		AllowNoPeers: len(node.peers) == 0,
 	})
 	if err != nil {
 		_ = node.Close()
@@ -651,6 +654,10 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 		if fields := info.Info(); fields != "" {
 			log.Printf("TUN backend: %s", fields)
 		}
+	}
+	if len(node.peers) == 0 {
+		log.Printf("no peer members; shared UDP socket and peer listeners not started")
+		return node, nil
 	}
 
 	sock, err := p2p.OpenSocket(p2p.SocketConfig{
@@ -782,7 +789,7 @@ func (n *Node) Run(ctx context.Context) error {
 	if n.ctx.Err() != nil {
 		return errors.New("node is closed")
 	}
-	if n.dev == nil || n.socket == nil || len(n.peers) == 0 {
+	if n.dev == nil || (len(n.peers) > 0 && n.socket == nil) {
 		return errors.New("node is not initialized")
 	}
 
@@ -814,11 +821,13 @@ func (n *Node) Run(ctx context.Context) error {
 			n.acceptRelay()
 		}()
 	}
-	n.wg.Add(1)
-	go func() {
-		defer n.wg.Done()
-		n.dispatchProbes()
-	}()
+	if n.socket != nil {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.dispatchProbes()
+		}()
+	}
 	n.wg.Add(2)
 	go func() {
 		defer n.wg.Done()
@@ -829,19 +838,21 @@ func (n *Node) Run(ctx context.Context) error {
 		n.runTUNWrite()
 	}()
 
-	n.peerWG.Add(len(n.peers))
-	n.wg.Add(len(n.peers))
-	for _, peer := range n.peers {
-		go n.runPeer(n.ctx, peer)
-	}
-	n.wg.Add(1)
-	go func() {
-		defer n.wg.Done()
-		n.peerWG.Wait()
-		if n.ctx.Err() == nil {
-			n.sendFatal(errors.New("all peers disconnected"))
+	if len(n.peers) > 0 {
+		n.peerWG.Add(len(n.peers))
+		n.wg.Add(len(n.peers))
+		for _, peer := range n.peers {
+			go n.runPeer(n.ctx, peer)
 		}
-	}()
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.peerWG.Wait()
+			if n.ctx.Err() == nil {
+				n.sendFatal(errors.New("all peers disconnected"))
+			}
+		}()
+	}
 
 	select {
 	case <-n.ctx.Done():

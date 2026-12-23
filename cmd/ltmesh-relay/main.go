@@ -23,15 +23,16 @@ func main() {
 
 func run() error {
 	var (
-		identityPath       = flag.String("identity", "relay.identity", "relay server identity file (created if missing)")
-		listenAddr         = flag.String("listen", "0.0.0.0:7779", "relay QUIC listen address")
-		printKey           = flag.Bool("print-key", false, "print relay public key and exit")
-		registrationTTL    = flag.Duration("registration-ttl", 90*time.Second, "node registration TTL")
-		maxConnections     = flag.Int("max-connections", 1024, "maximum concurrent relay connections")
-		maxRegistrations   = flag.Int("max-registrations", 4096, "maximum live node registrations")
-		maxSessions        = flag.Int("max-sessions", 1024, "maximum live relay sessions")
-		sessionIdleTimeout = flag.Duration("session-idle-timeout", 2*time.Minute, "close relay sessions idle for this long")
-		maxSessionBytes    = flag.Int64("max-session-bytes", 64<<20, "maximum payload bytes forwarded per relay session")
+		identityPath        = flag.String("identity", "relay.identity", "relay server identity file (created if missing)")
+		listenAddr          = flag.String("listen", "0.0.0.0:7779", "relay QUIC listen address")
+		printKey            = flag.Bool("print-key", false, "print relay public key and exit")
+		registrationTTL     = flag.Duration("registration-ttl", 90*time.Second, "node registration TTL")
+		maxConnections      = flag.Int("max-connections", 1024, "maximum concurrent relay connections")
+		maxRegistrations    = flag.Int("max-registrations", 4096, "maximum live node registrations")
+		maxSessions         = flag.Int("max-sessions", 1024, "maximum live relay sessions")
+		sessionSetupTimeout = flag.Duration("session-setup-timeout", 10*time.Second, "maximum time for target acceptance and data-stream setup")
+		sessionIdleTimeout  = flag.Duration("session-idle-timeout", 2*time.Minute, "close relay sessions idle for this long")
+		maxSessionBytes     = flag.Int64("max-session-bytes", 64<<20, "maximum payload bytes forwarded per relay session")
 	)
 	flag.Parse()
 
@@ -45,14 +46,15 @@ func run() error {
 	}
 
 	srv, err := relay.Listen(relay.Config{
-		Identity:           id,
-		ListenAddr:         *listenAddr,
-		RegistrationTTL:    *registrationTTL,
-		MaxConnections:     *maxConnections,
-		MaxRegistrations:   *maxRegistrations,
-		MaxSessions:        *maxSessions,
-		SessionIdleTimeout: *sessionIdleTimeout,
-		MaxSessionBytes:    *maxSessionBytes,
+		Identity:            id,
+		ListenAddr:          *listenAddr,
+		RegistrationTTL:     *registrationTTL,
+		MaxConnections:      *maxConnections,
+		MaxRegistrations:    *maxRegistrations,
+		MaxSessions:         *maxSessions,
+		SessionSetupTimeout: *sessionSetupTimeout,
+		SessionIdleTimeout:  *sessionIdleTimeout,
+		MaxSessionBytes:     *maxSessionBytes,
 	})
 	if err != nil {
 		return err

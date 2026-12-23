@@ -2,7 +2,7 @@
 
 `ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，首发以 Windows + Linux 为目标平台。
 
-当前仓库处于 **P3A 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN 和 P2A 的 rendezvous、UDP 打洞直连、P2B 的自建认证 relay 与端到端加密回退基础上，加入单节点多 peer 组网。一个节点使用一个 TUN、一个本地虚拟 IP、多个 peer 虚拟 IP 和每 peer 独立 `/32` 路由；每个 peer 可独立选择直连或 relay，一个 peer 失败不影响其他 peer。默认仍然优先直连；直连失败时才使用 relay。自动虚拟 IP 分配、账号、GUI、移动端、服务发布和 LAN 网关仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P3B 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退和 P3A 的单 TUN 多 peer 组网上，加入自建网络控制面 `ltmesh-control`：网络管理员显式授权成员，节点认证后自动申请/续租唯一虚拟 IP，并同步已授权成员及其虚拟 IP，再以同步结果启动 TUN、路由和 peer 链路。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、服务发布、LAN 网关、GUI 和移动端仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -15,7 +15,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 如果未来要随产品一起分发 `wintun.dll`，必须由项目方先完成相关许可证评估或另行取得授权；本轮不做该判断，也不擅自更改本项目许可证。
 - 完整事实记录和放置方式见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
-## 当前范围（P0 + P1 + P2A + P2B + P3A）
+## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B）
 
 - Ed25519 设备身份（公钥即节点身份）与 `--print-key`
 - 自签 Ed25519 证书，TLS 1.3 双向认证，公钥固定校验
@@ -34,8 +34,10 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 多 peer JSON 配置模式 `--config`：一个 TUN、一个本地虚拟 IP、多个 peer 虚拟 IP、每 peer 独立 `/32` 路由、直连/relay 混合和每 peer 独立链路
 - 一个共享 UDP socket / QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个 relay 连接；relay 连接可承载多个并发 E2E 会话，节点只注册一次
 - 多 peer 路由按目的 IPv4 精确查找；未知目的地址丢弃并计数，不广播、不跨 peer 转发；每 peer 独立发送队列、统计和清理
+- 自建控制服务 `ltmesh-control`：独立 Ed25519 身份、TLS 1.3 双向认证、独立 ALPN `ltmesh-control/1`；管理一个或多个隔离的虚拟网络，显式成员授权，自动虚拟 IP 分配/租约/续租/回收，成员与 IP 同步，以及原子持久化的控制状态文件
+- 自动模式 `--config`：节点从控制服务获取虚拟 IP 和 peer 配置后先校验再打开 TUN；静态 `peers`/`virtual_ip` 配置继续保留，自动模式与静态 peer 列表互斥；`preferred_virtual_ip` 仅作为分配请求
 
-当前**不包含**：自动虚拟 IP 分配、断线重连、账号/激活、好友/权限、服务发布、LAN 网关、GUI、移动端。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由。
+当前**不包含**：账号/激活、断线重连、好友/权限、服务发布、LAN 网关、GUI、移动端；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由。
 
 ## 构建
 
@@ -46,16 +48,19 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 go build -o bin/ltmeshd ./cmd/ltmeshd
 go build -o bin/ltmesh-server ./cmd/ltmesh-server
 go build -o bin/ltmesh-relay ./cmd/ltmesh-relay
+go build -o bin/ltmesh-control ./cmd/ltmesh-control
 
 # Windows（在 Windows 上执行）
 go build -o bin\ltmeshd.exe .\cmd\ltmeshd
 go build -o bin\ltmesh-server.exe .\cmd\ltmesh-server
 go build -o bin\ltmesh-relay.exe .\cmd\ltmesh-relay
+go build -o bin\ltmesh-control.exe .\cmd\ltmesh-control
 
 # 从 Linux 交叉编译 Windows 可执行文件
 GOOS=windows GOARCH=amd64 go build -o bin/ltmeshd.exe ./cmd/ltmeshd
 GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-server.exe ./cmd/ltmesh-server
 GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-relay.exe ./cmd/ltmesh-relay
+GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-control.exe ./cmd/ltmesh-control
 ```
 
 ## Windows 依赖：wintun.dll（用户自备）
@@ -68,7 +73,7 @@ GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-relay.exe ./cmd/ltmesh-relay
    - `%SystemRoot%\System32\wintun.dll`；
    - 启动时通过 `--wintun-dll <路径>` 指定。
 
-在 Windows 上创建适配器、配置虚拟地址/路由和 MTU 需要管理员权限：请从“以管理员身份运行”的 PowerShell 启动 ltmeshd。`--print-key` 不需要 TUN 或管理员权限。`ltmesh-server` 和 `ltmesh-relay` 只监听 UDP/QUIC，不需要 TUN 或管理员权限。缺少 DLL、DLL 路径错误、非管理员、非法虚拟 IP 等情况会输出明确错误。
+在 Windows 上创建适配器、配置虚拟地址/路由和 MTU 需要管理员权限：请从“以管理员身份运行”的 PowerShell 启动 ltmeshd。`--print-key` 不需要 TUN 或管理员权限。`ltmesh-server`、`ltmesh-relay` 和 `ltmesh-control` 只监听 UDP/QUIC，不需要 TUN 或管理员权限。缺少 DLL、DLL 路径错误、非管理员、非法虚拟 IP 等情况会输出明确错误。
 
 ## 自建 rendezvous 服务
 
@@ -102,7 +107,7 @@ GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-relay.exe ./cmd/ltmesh-relay
 
 relay 可以独立部署，也可以让 rendezvous 和 relay 使用同一个身份文件（此时客户端的 `--relay-key` 与 `--server-key` 相同），但二者仍是不同进程、不同端口、不同 ALPN。需要允许节点访问 relay 的 UDP 端口。
 
-可用服务端参数（默认值）：`--registration-ttl 90s`、`--max-connections 1024`、`--max-registrations 4096`、`--max-sessions 1024`、`--session-idle-timeout 2m`、`--max-session-bytes 67108864`。服务端默认还会限制：单条控制消息 4096 字节、单帧 8192 字节、每方向队列 32 帧、每连接控制令牌桶 10 请求/秒（突发 20）、每节点数据 2000 帧/秒（突发 4000）和 4 MiB/s（突发 8 MiB）、会话建立超时 10 秒、注册 TTL 90 秒且客户端每 30 秒刷新。
+可用服务端参数（默认值）：`--registration-ttl 90s`、`--max-connections 1024`、`--max-registrations 4096`、`--max-sessions 1024`、`--session-setup-timeout 10s`、`--session-idle-timeout 2m`、`--max-session-bytes 67108864`。服务端默认还会限制：单条控制消息 4096 字节、单帧 8192 字节、每方向队列 32 帧、每连接控制令牌桶 10 请求/秒（突发 20）、每节点数据 2000 帧/秒（突发 4000）和 4 MiB/s（突发 8 MiB）、会话建立超时 10 秒、注册 TTL 90 秒且客户端每 30 秒刷新。
 
 relay 的认证与路由：
 
@@ -134,7 +139,7 @@ relay 的数据面使用每会话的 QUIC 流：客户端发送 `LTM1` + 16 字�
 3. 直连成功：不连接 relay，relay 日志中不应出现该节点的会话。
 4. `--force-relay`：纯 relay 测试模式，跳过 rendezvous 和直连；必须配置 `--relay`、`--relay-key`、`--peer-key` 和 TUN 参数。它不能与 `--direct`、`--listen`、`--connect` 同时使用；如果同时传入 `--rendezvous`/`--server-key`，这些 rendezvous 参数会被忽略。
 5. relay 模式下，双方按公钥字典序确定会话发起方；发起方重试 `session_open` 直到对端注册或 `--relay-wait` 超时；响应方等待 `session_request`。
-6. 会话建立后，双方在 relay 数据流上进行 3 条 E2E 握手消息（Hello/Reply/Confirm），然后才允许 TUN 数据帧。E2E 失败、序列错误、重放、认证失败或超时都会关闭会话，不会降级为明文。
+6. 会话建立后，双方在 relay 数据流上进行 3 条 E2E 握手消息（Hello/Reply/Confirm），然后才允许 TUN 数据帧；E2E 握手总超时默认 20 秒。E2E 失败、序列错误、重放、认证失败或超时都会关闭会话，不会降级为明文。
 
 `--relay-key` 必须与 `--relay` 一起使用；`--relay`（非 `--force-relay`）必须与 `--rendezvous` 一起使用；`--force-relay` 必须与 `--relay` 一起使用。`--relay` 和 `--force-relay` 不能与 `--direct` 或手工 `--listen`/`--connect` 同时使用。
 
@@ -227,6 +232,80 @@ Windows 管理员 PowerShell 中额外传入 `--wintun-dll`：
 
 配置模式日志会显示：TUN 与 peer 数量、共享 UDP socket、多 peer listener、rendezvous/relay 注册（每节点一次）、每个 peer 的直连候选/relay 会话、peer connected/disconnected 和收发统计。日志只包含公钥、地址、会话 ID、状态和错误，不输出私钥、E2E 会话密钥或 IP 包明文。
 
+## 自建控制服务与自动模式（P3B）
+
+`ltmesh-control` 是独立的网络控制面进程，与 rendezvous 和 relay 分离：它只处理成员授权、虚拟 IP 租约和 peer 配置同步，不转发任何 TUN 或 relay 数据。它有自己的 Ed25519 身份、独立 UDP 端口（默认 7780）和独立 ALPN `ltmesh-control/1`；客户端通过 `control_key` 固定服务端公钥，服务端要求自签 Ed25519 客户端证书并从 TLS 连接状态取得节点公钥。
+
+启动控制服务：
+
+```sh
+./bin/ltmesh-control --identity control.identity --print-key
+# 把输出的公钥作为客户端的 control_key
+
+./bin/ltmesh-control \
+  --identity control.identity \
+  --config control.json \
+  --state control-state.json \
+  --listen 0.0.0.0:7780
+```
+
+`control.json` 示例（一个服务可配置多个网络，网络之间状态、地址池和成员列表隔离）：
+
+```json
+{
+  "lease_ttl_seconds": 300,
+  "networks": [
+    {
+      "id": "net-a",
+      "name": "Office",
+      "cidr": "10.200.0.0/24",
+      "pool_start": "10.200.0.10",
+      "pool_end": "10.200.0.100",
+      "reserved": ["10.200.0.1"],
+      "members": [
+        {"name": "node-a", "public_key": "<A_PUBLIC_KEY>"},
+        {"name": "node-b", "public_key": "<B_PUBLIC_KEY>"},
+        {"name": "node-c", "public_key": "<C_PUBLIC_KEY>"}
+      ]
+    }
+  ]
+}
+```
+
+- `lease_ttl_seconds` 默认 300 秒，允许 1..86400；CIDR 必须是 IPv4 `/8`../`30`；地址池必须在 CIDR 内、排除网络地址/广播地址/保留地址，大小不超过 65536；一个网络最多 64 个成员，一个服务最多 64 个网络。
+- 成员只能来自管理员显式写入的 `members`；公钥重复、名称重复、非法公钥/IP、未知字段和越界配置都会在启动前报错。服务端不信任请求中自称的节点 ID。
+- 状态文件默认 `control-state.json`，只包含网络、成员公钥、分配的虚拟 IP 和租约到期时间，不保存私钥、E2E 会话密钥或明文流量；写入使用临时文件 + `fsync` + 原子替换，并在支持的平台上设置 0600。
+- `--state` 指向的状态文件在重启后恢复仍有效、仍属于已授权成员的租约/IP 映射；过期租约、已移除成员、越界/保留 IP 和冲突 IP 会被丢弃或重新分配。
+- 移除成员：从 `control.json` 删除该成员并重启控制服务（或代码层调用 `Reload`）。被移除成员的租约被撤销，之后 `acquire`/`renew`/`sync` 返回 `unauthorized_member`，不再出现在任何成员的同步列表中，状态文件也会移除该成员。已建立的数据链路不会被控制服务主动强拆；运行中的其他节点需要重启/下一次同步应用新的 peer 列表，被移除节点自身在下一次续租或控制连接断开时退出并清理 TUN；它无法再通过控制服务启动新进程。
+
+自动模式的客户端配置（不再手写 `virtual_ip` 和 `peers`）：
+
+```json
+{
+  "name": "node-a",
+  "tun": "ltmesh0",
+  "mtu": 1200,
+  "udp_listen": "0.0.0.0:0",
+  "control": "203.0.113.10:7780",
+  "control_key": "<CONTROL_PUBLIC_KEY>",
+  "network": "net-a",
+  "preferred_virtual_ip": "10.200.0.10",
+  "rendezvous": "203.0.113.10:7778",
+  "server_key": "<RENDEZVOUS_PUBLIC_KEY>",
+  "relay": "203.0.113.10:7779",
+  "relay_key": "<RELAY_PUBLIC_KEY>"
+}
+```
+
+- 自动模式要求 `control`、`control_key`、`network` 成组出现，`peers` 必须省略；静态模式要求 `virtual_ip` 和 `peers`，不能带 control 字段。两者互斥；`preferred_virtual_ip` 仅作请求，不保证分配；控制模式下 `virtual_ip` 可作为 preferred 的兼容写法，但最终以控制服务返回为准，二者不能同时设置。
+- 控制模式下 `rendezvous`/`server_key` 与 `relay`/`relay_key` 保持 P3A 语义，可分别使用不同服务身份；必须至少配置 rendezvous 或 relay（否则没有 peer 连通路径，配置报错）；节点级 `force_relay` 可让该节点的所有同步 peer 跳过直连。同步 peer 的每 peer `relay`/`force_relay` 不来自控制面，使用节点级策略。
+- 客户端先完成控制面认证并调用 `acquire`，再校验控制面返回的租约和成员列表（公钥/名称/IP 唯一、IP 合法、不包含本地地址、成员数上限、自己出现在成员列表且 IP 与租约一致），并把结果转换为静态 peer 配置再次 `Validate`，最后才打开 TUN。`--print-key` 仍然不需要控制服务、TUN 或管理员权限。
+- 控制连接使用独立 QUIC 连接；节点在启动后按 `min(lease_ttl/3, 30s)`（最低 100ms）续租并刷新成员列表。续租/同步结果会再次校验；租约 IP 变化、租约过期、成员被移除、控制连接断开或续租失败时，节点终止本次运行，取消 mesh 并清理 TUN、路由、socket 和所有 peer 链路，返回明确错误；**不做自动重连**。
+- 节点正常/异常退出时停止续租、不主动释放租约（避免在退出/重启期间立刻丢失稳定 IP）；服务端在 TTL 到期后回收租约，因此租约有效期内的客户端重启会重新获得同一 IP。需要立刻腾出地址时等待 TTL 或由管理员调整配置/等待清理。
+- 自动模式的 peer 列表在启动时应用；运行中续租发现成员列表变化时只记录日志并要求重启节点应用新列表。一个 peer 失败只影响该 peer 的链路，不影响其他 peer 或控制面续租。网络当前只有本地一个成员时，节点仍可创建仅含本地虚拟 IP 的 TUN、续租等待成员，不建立 peer 链路。
+- 控制服务地址只用于 IPAM/成员/peer 配置；节点间直连仍使用 P2A 共享 UDP socket 打洞，直连失败仍走 P2B relay 与 E2E 加密。控制服务不可用时不分配 IP、不打开 TUN；控制服务不是 rendezvous、不是 relay，也不是开放代理。
+- 单个 `ltmeshd` 进程本轮只加入一个 `network`；服务端可同时管理多个网络，同一公钥可在多个网络中拥有各自独立的地址池和租约。自动同步结果中的网络内成员 IP 由控制服务保证唯一和隔离；当前不提供跨网络互通。
+
 ## 手工直连（P0/P1 兼容模式）
 
 不提供 `--rendezvous` 且不提供 `--relay`/`--force-relay` 时，原有 `--listen` / `--connect` 手工直连继续工作。`--direct` 可显式强制该模式；`--listen`/`--connect` 不能与 `--rendezvous`、`--relay` 或 `--force-relay` 同时使用。
@@ -313,7 +392,7 @@ ping -c 1 -s 1172 10.200.0.2
 ```sh
 go vet ./...
 go test -count=1 ./...
-go test -race -count=1 ./internal/e2e ./internal/relay ./internal/p2p ./internal/rendezvous ./internal/tunnel ./internal/config ./internal/mesh
+go test -race -count=1 ./internal/e2e ./internal/relay ./internal/p2p ./internal/rendezvous ./internal/tunnel ./internal/config ./internal/mesh ./internal/control
 ```
 
 Linux 隔离网络演示：
@@ -340,28 +419,33 @@ sudo sh scripts/demo-relay-direct.sh
 # P2B：relay 关闭后双方失败并清理 TUN
 sudo sh scripts/demo-relay-shutdown.sh
 
-# P3A：三节点多 peer（A 同时连接 B/C；A-B 直连、A-C relay；B-C ping；停止 B 后 A-C 仍可用）
+# P3A：三节点多 peer（A 同时连接 B/C；A-B 直连；A-C 使用 per-peer force_relay 确定性 relay；B-C ping；停止 B 后 A-C 仍可用）
 sudo sh scripts/demo-multipeer-netns.sh
+
+# P3B：控制服务 + 三节点自动虚拟 IP/成员同步（A-B 直连；A-C/B-C relay；客户端与控制服务重启、未授权节点、成员移除）
+sudo sh scripts/demo-control-netns.sh
 ```
 
-这些脚本要求 root、`ip`、`iptables`（double-NAT/单侧 NAT/多 peer 场景）、`ping` 和 `/dev/net/tun`；脚本自行创建/删除 netns、veth、bridge、NAT 规则、临时身份、临时配置和日志，退出时清理进程。`demo-relay-*` 和 `demo-multipeer-*` 脚本使用本仓库构建的 `bin/ltmeshd`、`bin/ltmesh-server`、`bin/ltmesh-relay`。
+这些脚本要求 root、`ip`、`ping` 和 `/dev/net/tun`；double-NAT/单侧 NAT 相关脚本还要求 `iptables`，控制面脚本还要求 `timeout`。脚本自行创建/删除 netns、veth、bridge、NAT 规则、临时身份、临时配置、状态文件和日志，退出时清理进程。`demo-relay-*`、`demo-multipeer-*` 和 `demo-control-*` 脚本使用本仓库构建的 `bin/ltmeshd`、`bin/ltmesh-server`、`bin/ltmesh-relay` 和 `bin/ltmesh-control`。
 
-Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构造和 Wintun packet ring 缓冲区释放逻辑，不依赖真实管理员权限。P2B/P3A 的 e2e、relay、p2p、rendezvous、tunnel、config、mesh 单元测试也可在 Windows 上运行；Windows `ltmesh-relay` 可在非管理员会话启动监听。真实 Windows/Linux 双机 TUN 联调（单 peer 直连/relay 或多 peer 配置）需要在管理员 PowerShell 中手动执行。
+Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构造和 Wintun packet ring 缓冲区释放逻辑，不依赖真实管理员权限。P2B/P3A/P3B 的 e2e、relay、p2p、rendezvous、tunnel、control、config、mesh 单元测试也可在 Windows 上运行；Windows `ltmesh-relay` 和 `ltmesh-control` 可在非管理员会话启动监听。真实 Windows/Linux 双机 TUN 联调（单 peer、多 peer 或自动 IP/配置同步）需要在管理员 PowerShell 中手动执行。
 
 ## 当前验证状态
 
-- Linux `go vet ./...`、`go test -count=1 ./...` 通过；`-race` 在 `e2e`、`relay`、`p2p`、`rendezvous`、`tunnel`、`config`、`mesh` 上通过。
+- Linux `go vet ./...`、`go test -count=1 ./...` 通过；`-race` 在 `e2e`、`relay`、`p2p`、`rendezvous`、`tunnel`、`config`、`mesh`、`control` 上通过。
 - Linux netns 手工直连回归通过：双向 ping 与 1172 字节 payload。
 - Linux netns 单侧 NAT 集成通过：公网节点 + MASQUERADE 后的节点经 rendezvous 注册/查询、UDP 打洞、QUIC 固定公钥认证，双向 ping 和 1172 字节 payload 通过。日志显示公网节点先尝试 observed 地址失败，随后从对端探测包学习到 reflexive 地址并直连成功。
 - Linux netns 双侧 NAT 集成通过：直连在 `--punch-timeout` 内失败后自动回退 relay；relay 认证/注册/会话/E2E 握手成功；双向 ping 和 1172 字节 payload 通过。日志显示 direct 失败原因、relay session ID 和最终 `remote=relay:<session-id>`。
 - Linux netns `--force-relay` 通过：两个节点在同一个可直连的 L2 上，仍只使用 relay 会话，双向 ping 和 1172 字节 payload 通过。
 - Linux netns 直连优先通过：配置了 relay，但直连成功；relay 日志没有 `relay session opened`。
 - Linux netns relay 关闭清理通过：杀掉 relay 进程后双方转发失败并退出，netns 内 `ltmesh0` 已被删除。
-- Linux netns 三节点 P3A 集成通过：A 同时连接 B、C；A-B 走直连，A-C 双侧 NAT 直连失败后走 relay；B-C 可 ping（参考运行中为直连，必要时可回退 relay）；每个节点都有两个独立 `/32` peer 路由；A↔B、A↔C、B↔C 双向 ping 和 1172 字节 payload 通过；停止 B 后 A-C 仍可通信，B 的 TUN 已清理；进程和 netns 无残留。
+- Linux netns 三节点 P3A 集成通过：A 同时连接 B、C；A-B 走直连，A-C 使用 per-peer `force_relay` 确定性走 relay；B-C 可 ping（必要时可回退 relay）；每个节点都有两个独立 `/32` peer 路由；A↔B、A↔C、B↔C 双向 ping 和 1172 字节 payload 通过；停止 B 后 A-C 仍可通信，B 的 TUN 已清理；进程和 netns 无残留。
+- Linux netns P3B 控制面集成通过：控制服务启动并按显式成员表分配 10.200.0.10/.11/.12，A/B/C 自动获得不同虚拟 IP、同步 3 个成员并建立 A-B 直连和 A-C/B-C relay 链路；双向 ping 和 1172 字节 payload 通过；客户端重启保持虚拟 IP；停止控制服务后节点退出并清理 TUN，重启控制服务后租约/成员关系保持；未授权节点 D 在打开 TUN 前失败；移除 C 后 A/B 仍保持原 IP 且同步列表变为 2 个成员，状态文件不再包含 C，C 的新连接在打开 TUN 前返回 `unauthorized_member`；进程和 netns 无残留。
 - relay 单元测试覆盖：服务端/客户端 TLS 固定公钥与自签证书、未认证客户端拒绝、非自签客户端拒绝、未注册目标拒绝、错误 peer key 拒绝、单节点单连接多会话、目标映射、会话关闭隔离、控制与帧封装、消息/帧大小、控制限流、最大连接/注册/会话、会话建立/空闲超时、会话字节预算、数据速率、队列容量、转发载荷不包含 TUN 明文、关闭后资源清理和 goroutine 检查。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。
-- Windows 交叉编译、`GOOS=windows go vet` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/config/mesh 单元测试通过；Windows `ltmesh-relay` 在非管理员会话启动监听并输出公钥；Windows 配置模式在非管理员会话下，非法配置在 TUN 之前失败，合法配置会明确报告缺少 Wintun DLL/管理员权限。
-- 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping（单 peer 直连/relay 或多 peer 配置）**。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md)。
+- P3B 控制面单元测试覆盖：网络 CIDR/地址池/保留地址/成员上限校验、多网络隔离、稳定 IP、并发获取唯一性、池耗尽、续租/过期回收、preferred 请求、状态文件权限与无私有密钥、服务器重启持久化、重复状态 IP 重分配、未授权成员拒绝、坏服务端公钥/无客户端证书拒绝、成员移除/Reload 撤销、协议消息上限与畸形请求、自动 peer 同步结果校验、静态/自动模式互斥、控制面已知错误码。
+- Windows 交叉编译、`GOOS=windows go vet` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/config/mesh 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
+- 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping（单 peer 直连/relay、多 peer 或自动 IP/配置同步）**。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
 ## 安全说明
 
@@ -375,6 +459,10 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 多 peer 模式只按配置的 peer 公钥建立链路；共享直连 listener 在 TLS 认证后按公钥拒绝未配置节点；probe 允许集合、relay 客户端允许集合和 peer 路由表都只包含配置项。TUN 包按目的 IPv4 精确查找 peer，未知目的地址丢弃，不广播、不跨 peer 发送。
 - 多 peer 节点只向 rendezvous/relay 注册一次；relay 连接上的多个会话各自有独立 E2E 握手、密钥、nonce 前缀和序列。每个 peer 的链路、队列、统计和清理独立，慢 peer 或断开 peer 不会阻塞其他 peer。
 - 多 peer 配置在打开 TUN 之前完成校验；非法 key/IP、重复项、peer 上限和 relay/force_relay 组合会明确失败，不会留下 TUN、路由或进程。
+- 控制服务使用独立 Ed25519 身份、TLS 1.3 双向认证、固定公钥 `control_key` 和独立 ALPN；节点公钥只从 TLS 连接状态取得。未授权成员不能获得虚拟 IP、成员列表或续租；控制服务只处理 IPAM/成员/peer 同步，不转发 TUN、relay 或 E2E 数据。
+- 控制面响应在打开 TUN 前再次校验：公钥/名称/IP 唯一、IP 合法且不等于本地、成员数量上限、自己出现在成员列表且 IP 与租约一致，并转换为静态 peer 配置后重新通过 P3A 校验；自动模式与静态 `peers` 互斥。
+- 控制状态文件原子写入并限制权限，只保存公钥/IP/租约/成员映射，不保存私钥、E2E 会话密钥或明文流量；状态和协议有网络数、成员数、地址池、保留地址、请求/响应大小上限。
+- 续租失败、租约过期、成员被移除、控制响应无效或控制连接断开时，客户端清理 TUN、路由、共享 socket 和所有 peer 链路并返回错误；不做自动重连。运行中 peer 列表变化需重启节点，已建立链路不会被控制面强制拆除。
 - 当前没有中心服务以外的自动发现，公钥通过手工交换；不要在不信任的网络中运行未配置 `--peer-key` 的服务。
 - 私钥保存在 `--identity` 指定的本地文件中（权限 0600），不要提交到版本库；日志不输出私钥、E2E 会话密钥、TUN 明文或 relay 载荷。
 - Windows 上只关闭本进程创建的 Wintun 适配器和路由，不调用 `WintunDeleteDriver`，不影响其他程序创建的适配器。

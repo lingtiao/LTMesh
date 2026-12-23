@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultHandshakeTimeout   = 10 * time.Second
+	defaultHandshakeTimeout   = 20 * time.Second
 	defaultFrameTimeout       = 10 * time.Second
 	defaultSessionOpenTimeout = 15 * time.Second
 )

@@ -333,6 +333,102 @@ func TestPeerKeyHelperAndCanonicalDuplicate(t *testing.T) {
 	}
 }
 
+func TestControlModeValidationAndExclusivity(t *testing.T) {
+	local := mustIdentity(t)
+	serverID := mustIdentity(t)
+	controlBase := func() *Config {
+		return &Config{
+			Name:       "node-a",
+			VirtualIP:  " 10.200.0.10 ",
+			Rendezvous: "203.0.113.10:7778",
+			ServerKey:  serverID.PublicKeyHex(),
+			Control:    "203.0.113.10:7780",
+			ControlKey: strings.ToUpper(serverID.PublicKeyHex()),
+			Network:    "net-a",
+		}
+	}
+	cfg := controlBase()
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("domain control config rejected: %v", err)
+	}
+	if cfg.VirtualIP != "" || cfg.PreferredVirtualIP != "10.200.0.10" {
+		t.Fatalf("control preferred fields = virtual %q preferred %q", cfg.VirtualIP, cfg.PreferredVirtualIP)
+	}
+	if cfg.ControlKey != serverID.PublicKeyHex() || cfg.ControlKey != strings.ToLower(cfg.ControlKey) {
+		t.Fatalf("control key canonicalization = %q", cfg.ControlKey)
+	}
+
+	relayOnly := &Config{
+		Name:               "node-a",
+		PreferredVirtualIP: "10.200.0.10",
+		Relay:              "203.0.113.10:7779",
+		RelayKey:           serverID.PublicKeyHex(),
+		Control:            "203.0.113.10:7780",
+		ControlKey:         serverID.PublicKeyHex(),
+		Network:            "net-a",
+	}
+	if err := relayOnly.Validate(local.Public); err != nil {
+		t.Fatalf("relay-only control config rejected: %v", err)
+	}
+
+	bad := []struct {
+		name string
+		fn   func(*Config)
+	}{
+		{"missing control", func(c *Config) { c.Control = "" }},
+		{"missing control_key", func(c *Config) { c.ControlKey = "" }},
+		{"missing network", func(c *Config) { c.Network = "" }},
+		{"bad control_key", func(c *Config) { c.ControlKey = "abc" }},
+		{"bad network id", func(c *Config) { c.Network = "bad network!" }},
+		{"bad control address", func(c *Config) { c.Control = "203.0.113.10" }},
+		{"static peers in control mode", func(c *Config) {
+			peer := mustIdentity(t)
+			c.Peers = []Peer{peerFor(t, peer, "node-b", "10.200.0.11")}
+		}},
+		{"virtual and preferred together", func(c *Config) {
+			c.PreferredVirtualIP = "10.200.0.11"
+		}},
+		{"no direct or relay path", func(c *Config) {
+			c.Rendezvous = ""
+			c.ServerKey = ""
+		}},
+		{"preferred with no control", func(c *Config) {
+			c.Control = ""
+			c.ControlKey = ""
+			c.Network = ""
+			c.PreferredVirtualIP = "10.200.0.10"
+		}},
+		{"invalid preferred", func(c *Config) { c.VirtualIP = "127.0.0.1" }},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			c := controlBase()
+			tc.fn(c)
+			if err := c.Validate(local.Public); err == nil {
+				t.Fatal("invalid control config was accepted")
+			}
+		})
+	}
+
+	// A control-mode network with no remote peers is internally representable
+	// after synchronization (AllowEmptyPeers) but static JSON still requires a
+	// peer.
+	effective := &Config{
+		Name:            "node-a",
+		VirtualIP:       "10.200.0.10",
+		Rendezvous:      "203.0.113.10:7778",
+		ServerKey:       serverID.PublicKeyHex(),
+		AllowEmptyPeers: true,
+	}
+	if err := effective.Validate(local.Public); err != nil {
+		t.Fatalf("empty synced peer config rejected: %v", err)
+	}
+	effective.AllowEmptyPeers = false
+	if err := effective.Validate(local.Public); err == nil {
+		t.Fatal("static config with no peers was accepted")
+	}
+}
+
 func TestEmptyPeersRejected(t *testing.T) {
 	local := mustIdentity(t)
 	cfg := validConfig(t, local)

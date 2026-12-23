@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ltmesh/internal/config"
+	"ltmesh/internal/control"
 	"ltmesh/internal/identity"
 	"ltmesh/internal/mesh"
 	"ltmesh/internal/p2p"
@@ -60,6 +61,101 @@ func main() {
 		log.Printf("%v", err)
 		os.Exit(1)
 	}
+}
+
+func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string) error {
+	serverKey, err := identity.ParsePublicKey(cfg.ControlKey)
+	if err != nil {
+		return fmt.Errorf("parse control_key: %w", err)
+	}
+	ctrl, err := control.DialAddress(ctx, cfg.Control, id, serverKey)
+	if err != nil {
+		return fmt.Errorf("connect control: %w", err)
+	}
+	defer ctrl.Close()
+	network := cfg.Network
+	lease, members, err := ctrl.Acquire(ctx, network, cfg.PreferredVirtualIP)
+	if err != nil {
+		return fmt.Errorf("control acquire network %s: %w", network, err)
+	}
+	effective, err := control.ApplyLease(cfg, id.Public, lease, members)
+	if err != nil {
+		return fmt.Errorf("control sync network %s: %w", network, err)
+	}
+	log.Printf("control lease network=%s virtual_ip=%s lease_ttl=%s members=%d", network, lease.VirtualIP, lease.TTL, len(members))
+	return runWithControl(ctx, effective, id, ctrl, network, lease, members, wintunDLL)
+}
+
+func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, wintunDLL string) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	meshErrCh := make(chan error, 1)
+	go func() {
+		meshErrCh <- mesh.Run(runCtx, cfg, id, wintunDLL)
+	}()
+	controlErrCh := make(chan error, 1)
+	go func() {
+		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members)
+	}()
+
+	select {
+	case meshErr := <-meshErrCh:
+		cancel()
+		controlErr := <-controlErrCh
+		if meshErr != nil {
+			return meshErr
+		}
+		return controlErr
+	case controlErr := <-controlErrCh:
+		cancel()
+		meshErr := <-meshErrCh
+		if controlErr != nil {
+			return controlErr
+		}
+		return meshErr
+	}
+}
+
+func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member) error {
+	for {
+		interval := controlRenewInterval(lease.TTL)
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-ctrl.Done():
+			timer.Stop()
+			return errors.New("control connection closed")
+		case <-timer.C:
+		}
+		nextLease, nextMembers, err := ctrl.Renew(ctx, network)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("control renew network %s: %w", network, err)
+		}
+		if nextLease.VirtualIP != lease.VirtualIP {
+			return fmt.Errorf("control lease changed virtual IP from %s to %s", lease.VirtualIP, nextLease.VirtualIP)
+		}
+		if !control.MembersEqual(members, nextMembers) {
+			log.Printf("control membership changed; peer list update takes effect on restart")
+			members = nextMembers
+		}
+		lease = nextLease
+	}
+}
+
+func controlRenewInterval(ttl time.Duration) time.Duration {
+	interval := ttl / 3
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if interval < 100*time.Millisecond {
+		interval = 100 * time.Millisecond
+	}
+	return interval
 }
 
 func run() (retErr error) {
@@ -118,6 +214,9 @@ func run() (retErr error) {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		if cfg.ControlEnabled() {
+			return runControlMode(ctx, cfg, id, *wintunDLL)
+		}
 		return mesh.Run(ctx, cfg, id, *wintunDLL)
 	}
 	rendezvousMode := *rendezvousAddr != ""

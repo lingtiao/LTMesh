@@ -22,7 +22,7 @@ import (
 const (
 	DefaultPunchTimeout     = 20 * time.Second
 	DefaultProbeInterval    = 250 * time.Millisecond
-	DefaultDialTimeout      = 3 * time.Second
+	DefaultDialTimeout      = 5 * time.Second
 	DefaultHandshakeTimeout = 10 * time.Second
 	DefaultPunchDelay       = 200 * time.Millisecond
 	DefaultRetryInterval    = 500 * time.Millisecond

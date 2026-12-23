@@ -1,0 +1,399 @@
+package control
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/quic-go/quic-go"
+
+	"ltmesh/internal/config"
+	"ltmesh/internal/identity"
+)
+
+const defaultRequestTimeout = 15 * time.Second
+
+// Client is one authenticated QUIC connection to a control service.
+type Client struct {
+	conn     *quic.Conn
+	identity *identity.Identity
+
+	ownedTransport *quic.Transport
+	ownedUDP       *net.UDPConn
+
+	reqMu     sync.Mutex
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// DialAddress creates a dedicated UDP socket/QUIC transport and connects to a
+// control service at serverAddr (host:port).
+func DialAddress(ctx context.Context, serverAddr string, id *identity.Identity, serverKey ed25519.PublicKey) (*Client, error) {
+	addr, err := net.ResolveUDPAddr("udp", serverAddr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve control address %q: %w", serverAddr, err)
+	}
+	network := "udp4"
+	local := &net.UDPAddr{IP: net.IPv4zero, Port: 0}
+	if addr.IP != nil && addr.IP.To4() == nil {
+		network = "udp6"
+		local = &net.UDPAddr{IP: net.IPv6unspecified, Port: 0}
+	}
+	udp, err := net.ListenUDP(network, local)
+	if err != nil {
+		return nil, fmt.Errorf("listen control client UDP: %w", err)
+	}
+	transport := &quic.Transport{Conn: udp}
+	client, err := Dial(ctx, transport, addr, id, serverKey)
+	if err != nil {
+		_ = transport.Close()
+		_ = udp.Close()
+		return nil, err
+	}
+	client.ownedTransport = transport
+	client.ownedUDP = udp
+	return client, nil
+}
+
+// Dial connects to a control service, pinning its Ed25519 public key and
+// presenting the local identity's self-signed Ed25519 certificate.
+func Dial(ctx context.Context, transport *quic.Transport, serverAddr *net.UDPAddr, id *identity.Identity, serverKey ed25519.PublicKey) (*Client, error) {
+	if transport == nil {
+		return nil, errors.New("QUIC transport is required")
+	}
+	if serverAddr == nil {
+		return nil, errors.New("control server address is required")
+	}
+	if id == nil || len(id.Public) != ed25519.PublicKeySize {
+		return nil, errors.New("valid identity is required")
+	}
+	if len(serverKey) != ed25519.PublicKeySize {
+		return nil, errors.New("pinned control server public key is required")
+	}
+	tlsConf, err := id.TLSConfigWithALPN(false, serverKey, ALPN)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := transport.Dial(ctx, serverAddr, tlsConf, clientQUICConfig())
+	if err != nil {
+		return nil, fmt.Errorf("dial control %s: %w", serverAddr, err)
+	}
+	return &Client{conn: conn, identity: id}, nil
+}
+
+// Close closes the control connection. It is idempotent.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.closeOnce.Do(func() {
+		var errs []error
+		if c.conn != nil {
+			if err := c.conn.CloseWithError(0, "closed"); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if c.ownedTransport != nil {
+			if err := c.ownedTransport.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if c.ownedUDP != nil {
+			if err := c.ownedUDP.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		c.closeErr = errors.Join(errs...)
+	})
+	return c.closeErr
+}
+
+// RemoteAddr returns the control server's UDP address.
+func (c *Client) RemoteAddr() string {
+	if c == nil || c.conn == nil {
+		return ""
+	}
+	return c.conn.RemoteAddr().String()
+}
+
+// Done reports when the control QUIC connection has closed.
+func (c *Client) Done() <-chan struct{} {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	return c.conn.Context().Done()
+}
+
+// Acquire obtains or renews this node's virtual IP and returns the current
+// authorized member list. preferredVirtualIP is only a request.
+func (c *Client) Acquire(ctx context.Context, network, preferredVirtualIP string) (Lease, []Member, error) {
+	resp, err := c.request(ctx, Message{
+		Version:            Version,
+		Type:               TypeAcquire,
+		Network:            network,
+		PreferredVirtualIP: preferredVirtualIP,
+	})
+	if err != nil {
+		return Lease{}, nil, err
+	}
+	return c.parseLeaseResponse(network, resp)
+}
+
+// Renew extends the current lease and refreshes the authorized member list.
+func (c *Client) Renew(ctx context.Context, network string) (Lease, []Member, error) {
+	resp, err := c.request(ctx, Message{
+		Version: Version,
+		Type:    TypeRenew,
+		Network: network,
+	})
+	if err != nil {
+		return Lease{}, nil, err
+	}
+	return c.parseLeaseResponse(network, resp)
+}
+
+// Sync lists current authorized members with active virtual IP leases.
+func (c *Client) Sync(ctx context.Context, network string) ([]Member, error) {
+	resp, err := c.request(ctx, Message{
+		Version: Version,
+		Type:    TypeSync,
+		Network: network,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Network != network {
+		return nil, errors.New("control sync response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return nil, errors.New("control sync response has the wrong node public key")
+	}
+	members, _, err := normalizeMembers(resp.Members, c.identity.Public, false)
+	if err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+func (c *Client) parseLeaseResponse(network string, resp Message) (Lease, []Member, error) {
+	if resp.Network != network {
+		return Lease{}, nil, errors.New("control lease response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return Lease{}, nil, errors.New("control lease response has the wrong node public key")
+	}
+	if resp.LeaseTTLSeconds <= 0 || resp.LeaseTTLSeconds > maxLeaseTTLSeconds {
+		return Lease{}, nil, fmt.Errorf("control lease TTL %d seconds is invalid", resp.LeaseTTLSeconds)
+	}
+	if resp.LeaseExpiresAt <= 0 {
+		return Lease{}, nil, errors.New("control lease expiry is missing")
+	}
+	ip, err := config.ParseVirtualIPv4("control virtual_ip", resp.VirtualIP)
+	if err != nil {
+		return Lease{}, nil, err
+	}
+	members, selfIP, err := normalizeMembers(resp.Members, c.identity.Public, true)
+	if err != nil {
+		return Lease{}, nil, err
+	}
+	if selfIP != ip.String() {
+		return Lease{}, nil, fmt.Errorf("control member list reports local IP %s but lease is %s", selfIP, ip)
+	}
+	lease := Lease{
+		Network:   resp.Network,
+		PublicKey: resp.PublicKey,
+		VirtualIP: ip.String(),
+		TTL:       time.Duration(resp.LeaseTTLSeconds) * time.Second,
+		ExpiresAt: time.Unix(resp.LeaseExpiresAt, 0),
+	}
+	return lease, members, nil
+}
+
+func (c *Client) request(ctx context.Context, req Message) (Message, error) {
+	if c == nil || c.conn == nil {
+		return Message{}, errors.New("control client is closed")
+	}
+	c.reqMu.Lock()
+	defer c.reqMu.Unlock()
+	reqCtx, cancel := context.WithTimeout(ctx, defaultRequestTimeout)
+	defer cancel()
+	stream, err := c.conn.OpenStreamSync(reqCtx)
+	if err != nil {
+		return Message{}, fmt.Errorf("open control stream: %w", err)
+	}
+	defer stream.Close()
+	deadline, ok := reqCtx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultRequestTimeout)
+	}
+	_ = stream.SetReadDeadline(deadline)
+	_ = stream.SetWriteDeadline(deadline)
+	if err := WriteMessage(stream, req); err != nil {
+		return Message{}, fmt.Errorf("write control request: %w", err)
+	}
+	resp, err := ReadMessage(stream, maxResponseBytes)
+	if err != nil {
+		return Message{}, fmt.Errorf("read control response: %w", err)
+	}
+	if resp.Version != Version {
+		return Message{}, fmt.Errorf("control response version %d, want %d", resp.Version, Version)
+	}
+	if !resp.OK {
+		code := resp.ErrorCode
+		if code == "" {
+			code = ErrorInternal
+		}
+		return Message{}, &Error{Code: code, Message: resp.Error}
+	}
+	if resp.Type != req.Type {
+		return Message{}, fmt.Errorf("control response type %q, want %q", resp.Type, req.Type)
+	}
+	return resp, nil
+}
+
+func normalizeMembers(members []Member, localKey ed25519.PublicKey, requireSelf bool) ([]Member, string, error) {
+	if len(members) > MaxMembers {
+		return nil, "", fmt.Errorf("control member list has %d entries; maximum is %d", len(members), MaxMembers)
+	}
+	localHex := hex.EncodeToString(localKey)
+	normalized := make([]Member, 0, len(members))
+	seenKeys := make(map[string]string, len(members))
+	seenIPs := make(map[string]string, len(members))
+	seenNames := make(map[string]string, len(members))
+	selfIP := ""
+	for i, member := range members {
+		field := fmt.Sprintf("members[%d]", i)
+		key, err := identity.ParsePublicKey(strings.TrimSpace(member.PublicKey))
+		if err != nil {
+			return nil, "", fmt.Errorf("%s.public_key: %w", field, err)
+		}
+		keyHex := hex.EncodeToString(key)
+		if previous, exists := seenKeys[keyHex]; exists {
+			return nil, "", fmt.Errorf("%s.public_key duplicates %s", field, previous)
+		}
+		seenKeys[keyHex] = field
+
+		name := strings.TrimSpace(member.Name)
+		if err := config.ValidateName(field+".name", name); err != nil {
+			return nil, "", err
+		}
+		if previous, exists := seenNames[name]; exists {
+			return nil, "", fmt.Errorf("%s.name %q duplicates %s", field, name, previous)
+		}
+		seenNames[name] = field
+
+		ip, err := config.ParseVirtualIPv4(field+".virtual_ip", member.VirtualIP)
+		if err != nil {
+			return nil, "", err
+		}
+		ipText := ip.String()
+		if previous, exists := seenIPs[ipText]; exists {
+			return nil, "", fmt.Errorf("%s.virtual_ip duplicates %s", field, previous)
+		}
+		seenIPs[ipText] = field
+		if keyHex == localHex {
+			selfIP = ipText
+		}
+		normalized = append(normalized, Member{PublicKey: keyHex, Name: name, VirtualIP: ipText})
+	}
+	if requireSelf && selfIP == "" {
+		return nil, "", errors.New("control member list does not include the local node")
+	}
+	return normalized, selfIP, nil
+}
+
+// ApplyLease validates a control-plane lease/member list and turns a control
+// configuration into the static mesh configuration used at startup.
+func ApplyLease(cfg *config.Config, localKey ed25519.PublicKey, lease Lease, members []Member) (*config.Config, error) {
+	if cfg == nil {
+		return nil, errors.New("config is nil")
+	}
+	if cfg.Control == "" || cfg.ControlKey == "" || cfg.Network == "" {
+		return nil, errors.New("config is not in control mode")
+	}
+	if len(localKey) != ed25519.PublicKeySize {
+		return nil, errors.New("valid local public key is required")
+	}
+	localHex := hex.EncodeToString(localKey)
+	if lease.Network != cfg.Network {
+		return nil, fmt.Errorf("control lease network %q does not match config network %q", lease.Network, cfg.Network)
+	}
+	if lease.PublicKey != localHex {
+		return nil, errors.New("control lease is for a different public key")
+	}
+	if lease.TTL <= 0 {
+		return nil, errors.New("control lease TTL is invalid")
+	}
+	localIP, err := config.ParseVirtualIPv4("control virtual_ip", lease.VirtualIP)
+	if err != nil {
+		return nil, err
+	}
+	normalized, selfIP, err := normalizeMembers(members, localKey, true)
+	if err != nil {
+		return nil, err
+	}
+	if selfIP != localIP.String() {
+		return nil, fmt.Errorf("control member list reports local IP %s but lease is %s", selfIP, localIP)
+	}
+	peers := make([]config.Peer, 0, len(normalized))
+	for _, member := range normalized {
+		if member.PublicKey == localHex {
+			continue
+		}
+		peers = append(peers, config.Peer{
+			Name:      member.Name,
+			PublicKey: member.PublicKey,
+			VirtualIP: member.VirtualIP,
+		})
+	}
+	if len(peers) > config.MaxPeers {
+		return nil, fmt.Errorf("control synced %d peers; maximum is %d", len(peers), config.MaxPeers)
+	}
+	effective := *cfg
+	effective.Control = ""
+	effective.ControlKey = ""
+	effective.Network = ""
+	effective.PreferredVirtualIP = ""
+	effective.VirtualIP = localIP.String()
+	effective.Peers = peers
+	effective.AllowEmptyPeers = true
+	if err := effective.Validate(localKey); err != nil {
+		return nil, fmt.Errorf("validate control-synced config: %w", err)
+	}
+	return &effective, nil
+}
+
+// MembersEqual reports whether two normalized member lists are equal.
+func MembersEqual(a, b []Member) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	as := append([]Member(nil), a...)
+	bs := append([]Member(nil), b...)
+	sort.Slice(as, func(i, j int) bool { return as[i].PublicKey < as[j].PublicKey })
+	sort.Slice(bs, func(i, j int) bool { return bs[i].PublicKey < bs[j].PublicKey })
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func clientQUICConfig() *quic.Config {
+	return &quic.Config{
+		EnableDatagrams:       false,
+		MaxIdleTimeout:        30 * time.Second,
+		KeepAlivePeriod:       5 * time.Second,
+		HandshakeIdleTimeout:  20 * time.Second,
+		MaxIncomingStreams:    32,
+		MaxIncomingUniStreams: -1,
+	}
+}

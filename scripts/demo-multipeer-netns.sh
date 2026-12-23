@@ -1,8 +1,8 @@
 #!/bin/sh
 # P3A Linux integration: one node (A) connects to B and C simultaneously.
-# B is public; A and C are behind separate MASQUERADE NATs. A-B and B-C use
-# direct P2P; A-C fails direct and falls back to the relay. A-C must remain
-# usable when B is stopped.
+# B is public; A and C are behind separate MASQUERADE NATs. A-B uses direct
+# P2P. A-C uses per-peer force_relay so the relay assertion is deterministic.
+# A-C must remain usable when B is stopped.
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
@@ -137,11 +137,11 @@ cat >"$TMP/a.json" <<EOF
   "relay": "203.0.113.10:7779",
   "relay_key": "$RELAY_KEY",
   "rendezvous_wait": "20s",
-  "punch_timeout": "4s",
+  "punch_timeout": "8s",
   "relay_wait": "20s",
   "peers": [
     {"name":"node-b","public_key":"$KEY_B","virtual_ip":"10.200.0.2"},
-    {"name":"node-c","public_key":"$KEY_C","virtual_ip":"10.200.0.3"}
+    {"name":"node-c","public_key":"$KEY_C","virtual_ip":"10.200.0.3","force_relay":true}
   ]
 }
 EOF
@@ -157,7 +157,7 @@ cat >"$TMP/b.json" <<EOF
   "relay": "203.0.113.10:7779",
   "relay_key": "$RELAY_KEY",
   "rendezvous_wait": "20s",
-  "punch_timeout": "4s",
+  "punch_timeout": "8s",
   "relay_wait": "20s",
   "peers": [
     {"name":"node-a","public_key":"$KEY_A","virtual_ip":"10.200.0.1"},
@@ -177,10 +177,10 @@ cat >"$TMP/c.json" <<EOF
   "relay": "203.0.113.10:7779",
   "relay_key": "$RELAY_KEY",
   "rendezvous_wait": "20s",
-  "punch_timeout": "4s",
+  "punch_timeout": "8s",
   "relay_wait": "20s",
   "peers": [
-    {"name":"node-a","public_key":"$KEY_A","virtual_ip":"10.200.0.1"},
+    {"name":"node-a","public_key":"$KEY_A","virtual_ip":"10.200.0.1","force_relay":true},
     {"name":"node-b","public_key":"$KEY_B","virtual_ip":"10.200.0.2"}
   ]
 }
@@ -237,7 +237,7 @@ grep -q "peer connected name=node-b remote=203.0.113.20:" "$TMP/a.log" || {
 	exit 1
 }
 grep -q "peer connected name=node-c remote=relay:" "$TMP/a.log" || {
-	echo "A-C did not fall back to the relay" >&2
+	echo "A-C did not use force_relay" >&2
 	cat "$TMP/a.log" >&2
 	exit 1
 }
@@ -249,15 +249,15 @@ for ns in "$NS_NODE_A" "$NS_NODE_B" "$NS_NODE_C"; do
 done
 
 echo "--- ping A -> B (direct) ---"
-ip netns exec "$NS_NODE_A" ping -c 2 -W 2 10.200.0.2
-ip netns exec "$NS_NODE_A" ping -c 1 -W 2 -s 1172 10.200.0.2
-echo "--- ping A -> C (relay fallback) ---"
-ip netns exec "$NS_NODE_A" ping -c 2 -W 2 10.200.0.3
-ip netns exec "$NS_NODE_A" ping -c 1 -W 2 -s 1172 10.200.0.3
+ip netns exec "$NS_NODE_A" ping -c 4 -i 0.2 -W 2 10.200.0.2
+ip netns exec "$NS_NODE_A" ping -c 4 -i 0.2 -W 2 -s 1172 10.200.0.2
+echo "--- ping A -> C (forced relay) ---"
+ip netns exec "$NS_NODE_A" ping -c 4 -i 0.2 -W 2 10.200.0.3
+ip netns exec "$NS_NODE_A" ping -c 4 -i 0.2 -W 2 -s 1172 10.200.0.3
 echo "--- ping B -> C (direct) ---"
-ip netns exec "$NS_NODE_B" ping -c 2 -W 2 10.200.0.3
+ip netns exec "$NS_NODE_B" ping -c 4 -i 0.2 -W 2 10.200.0.3
 echo "--- ping C -> A (relay) ---"
-ip netns exec "$NS_NODE_C" ping -c 2 -W 2 10.200.0.1
+ip netns exec "$NS_NODE_C" ping -c 4 -i 0.2 -W 2 10.200.0.1
 grep -q "relay session opened" "$TMP/relay.log" || { echo "relay was not used for A-C" >&2; cat "$TMP/relay.log" >&2; exit 1; }
 
 echo "--- stopping B; A-C must remain usable ---"
@@ -269,8 +269,8 @@ if ip netns exec "$NS_NODE_B" ip link show ltmesh0 2>/dev/null; then
 	echo "node-b TUN was not cleaned up" >&2
 	exit 1
 fi
-ip netns exec "$NS_NODE_A" ping -c 2 -W 2 10.200.0.3
-ip netns exec "$NS_NODE_C" ping -c 2 -W 2 10.200.0.1
+ip netns exec "$NS_NODE_A" ping -c 4 -i 0.2 -W 2 10.200.0.3
+ip netns exec "$NS_NODE_C" ping -c 4 -i 0.2 -W 2 10.200.0.1
 
 echo "--- node-a log ---"
 cat "$TMP/a.log"

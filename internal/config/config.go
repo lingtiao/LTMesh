@@ -102,12 +102,24 @@ type Config struct {
 	Relay      string `json:"relay,omitempty"`
 	RelayKey   string `json:"relay_key,omitempty"`
 
+	// Control enables automatic IPAM and peer synchronization from the
+	// ltmesh-control service. Control mode and static peers are mutually
+	// exclusive.
+	Control            string `json:"control,omitempty"`
+	ControlKey         string `json:"control_key,omitempty"`
+	Network            string `json:"network,omitempty"`
+	PreferredVirtualIP string `json:"preferred_virtual_ip,omitempty"`
+
 	RendezvousWait Duration `json:"rendezvous_wait,omitempty"`
 	PunchTimeout   Duration `json:"punch_timeout,omitempty"`
 	RelayWait      Duration `json:"relay_wait,omitempty"`
 	ForceRelay     bool     `json:"force_relay,omitempty"`
 
 	Peers []Peer `json:"peers"`
+
+	// AllowEmptyPeers is only set internally for a validated control-mode
+	// result whose network currently has no other members.
+	AllowEmptyPeers bool `json:"-"`
 }
 
 // RendezvousEnabled reports whether a rendezvous server is configured.
@@ -115,6 +127,11 @@ func (c *Config) RendezvousEnabled() bool { return c.Rendezvous != "" }
 
 // RelayEnabled reports whether a relay server is configured.
 func (c *Config) RelayEnabled() bool { return c.Relay != "" }
+
+// ControlEnabled reports whether any control-mode field is present.
+func (c *Config) ControlEnabled() bool {
+	return c.Control != "" || c.ControlKey != "" || c.Network != "" || c.PreferredVirtualIP != ""
+}
 
 // EffectivePeerRelay reports whether a peer may use the relay (either as a
 // fallback or as its only path).
@@ -140,7 +157,7 @@ func (p Peer) PeerKey() (ed25519.PublicKey, error) {
 
 // PeerIP parses a peer's virtual IPv4 address.
 func (p Peer) PeerIP() (net.IP, error) {
-	ip, err := parseVirtualIPv4("peer virtual_ip", p.VirtualIP)
+	ip, err := ParseVirtualIPv4("peer virtual_ip", p.VirtualIP)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +166,7 @@ func (p Peer) PeerIP() (net.IP, error) {
 
 // LocalIP parses the node's virtual IPv4 address.
 func (c *Config) LocalIP() (net.IP, error) {
-	return parseVirtualIPv4("virtual_ip", c.VirtualIP)
+	return ParseVirtualIPv4("virtual_ip", c.VirtualIP)
 }
 
 // Load reads, parses, and validates a configuration file.
@@ -203,15 +220,9 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 		return errors.New("valid local public key is required")
 	}
 	c.Name = strings.TrimSpace(c.Name)
-	if err := validateName("name", c.Name); err != nil {
+	if err := ValidateName("name", c.Name); err != nil {
 		return err
 	}
-
-	localIP, err := parseVirtualIPv4("virtual_ip", c.VirtualIP)
-	if err != nil {
-		return err
-	}
-	c.VirtualIP = localIP.String()
 
 	c.TUN = strings.TrimSpace(c.TUN)
 	if c.TUN == "" {
@@ -258,15 +269,25 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 			return fmt.Errorf("%s must not be negative", item.field)
 		}
 	}
+	if c.ForceRelay && c.Relay == "" {
+		return errors.New("force_relay requires relay and relay_key")
+	}
 
-	if len(c.Peers) == 0 {
+	if c.ControlEnabled() {
+		return c.validateControl()
+	}
+
+	localIP, err := ParseVirtualIPv4("virtual_ip", c.VirtualIP)
+	if err != nil {
+		return err
+	}
+	c.VirtualIP = localIP.String()
+
+	if len(c.Peers) == 0 && !c.AllowEmptyPeers {
 		return errors.New("peers must contain at least one peer")
 	}
 	if len(c.Peers) > MaxPeers {
 		return fmt.Errorf("peers has %d entries; maximum is %d", len(c.Peers), MaxPeers)
-	}
-	if c.ForceRelay && c.Relay == "" {
-		return errors.New("force_relay requires relay and relay_key")
 	}
 
 	localKeyHex := hex.EncodeToString(localKey)
@@ -277,7 +298,7 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 		peer := &c.Peers[i]
 		field := fmt.Sprintf("peers[%d]", i)
 		peer.Name = strings.TrimSpace(peer.Name)
-		if err := validateName(field+".name", peer.Name); err != nil {
+		if err := ValidateName(field+".name", peer.Name); err != nil {
 			return err
 		}
 		if previous, exists := seenNames[peer.Name]; exists {
@@ -299,7 +320,7 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 		}
 		seenKeys[keyHex] = field
 
-		ip, err := parseVirtualIPv4(field+".virtual_ip", peer.VirtualIP)
+		ip, err := ParseVirtualIPv4(field+".virtual_ip", peer.VirtualIP)
 		if err != nil {
 			return err
 		}
@@ -337,6 +358,53 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 	return nil
 }
 
+func (c *Config) validateControl() error {
+	c.Control = strings.TrimSpace(c.Control)
+	c.ControlKey = strings.TrimSpace(c.ControlKey)
+	c.Network = strings.TrimSpace(c.Network)
+	if c.Control == "" {
+		return errors.New("control is required when control-mode fields are set")
+	}
+	if c.ControlKey == "" {
+		return errors.New("control_key is required with control")
+	}
+	if c.Network == "" {
+		return errors.New("network is required with control")
+	}
+	if err := validateUDPAddress("control", c.Control, false); err != nil {
+		return err
+	}
+	key, err := identity.ParsePublicKey(c.ControlKey)
+	if err != nil {
+		return fmt.Errorf("control_key: %w", err)
+	}
+	c.ControlKey = hex.EncodeToString(key)
+	if err := ValidateNetworkID(c.Network); err != nil {
+		return err
+	}
+	if len(c.Peers) != 0 {
+		return errors.New("peers must be omitted in control mode; peers are synced from the control service")
+	}
+	if c.PreferredVirtualIP != "" && c.VirtualIP != "" {
+		return errors.New("virtual_ip and preferred_virtual_ip cannot both be set in control mode")
+	}
+	if c.PreferredVirtualIP == "" && c.VirtualIP != "" {
+		c.PreferredVirtualIP = c.VirtualIP
+	}
+	c.VirtualIP = ""
+	if c.PreferredVirtualIP != "" {
+		ip, err := ParseVirtualIPv4("preferred_virtual_ip", c.PreferredVirtualIP)
+		if err != nil {
+			return err
+		}
+		c.PreferredVirtualIP = ip.String()
+	}
+	if !c.RendezvousEnabled() && !c.RelayEnabled() {
+		return errors.New("control mode requires rendezvous or relay for peer connectivity")
+	}
+	return nil
+}
+
 func durationOrDefault(value Duration, defaultValue time.Duration) Duration {
 	if value == 0 {
 		return Duration(defaultValue)
@@ -370,7 +438,8 @@ func validateEndpointPair(addrField, addr, keyField, key string, addrOut, keyOut
 	return nil
 }
 
-func validateName(field, value string) error {
+// ValidateName validates a display name and network/member name.
+func ValidateName(field, value string) error {
 	if value == "" {
 		return fmt.Errorf("%s is required", field)
 	}
@@ -380,6 +449,29 @@ func validateName(field, value string) error {
 	for _, r := range value {
 		if unicode.IsControl(r) {
 			return fmt.Errorf("%s must not contain control characters", field)
+		}
+	}
+	return nil
+}
+
+// ValidateNetworkID validates the stable identifier used to select a control
+// network. IDs are ASCII letters, digits, '.', '_' and '-' and start with a
+// letter or digit.
+func ValidateNetworkID(value string) error {
+	if value == "" {
+		return errors.New("network is required")
+	}
+	if len(value) > 64 {
+		return errors.New("network must be at most 64 characters")
+	}
+	for i, r := range value {
+		valid := r == '-' || r == '_' || r == '.' ||
+			(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if !valid {
+			return fmt.Errorf("network %q contains an invalid character", value)
+		}
+		if i == 0 && (r == '-' || r == '_' || r == '.') {
+			return fmt.Errorf("network %q must start with a letter or digit", value)
 		}
 	}
 	return nil
@@ -419,7 +511,8 @@ func validateUDPAddress(field, value string, allowZeroPort bool) error {
 	return nil
 }
 
-func parseVirtualIPv4(field, value string) (net.IP, error) {
+// ParseVirtualIPv4 parses a usable unicast virtual IPv4 address.
+func ParseVirtualIPv4(field, value string) (net.IP, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, fmt.Errorf("%s is required", field)

@@ -64,6 +64,17 @@ func TestNormalizeWindowsConfig(t *testing.T) {
 	}
 
 	c, err := normalizeWindowsConfig(Config{
+		LocalIP:      " 10.200.0.1 ",
+		AllowNoPeers: true,
+	})
+	if err != nil {
+		t.Fatalf("local-only control TUN config rejected: %v", err)
+	}
+	if len(c.peerIPs) != 0 || c.peerIP != nil {
+		t.Fatalf("local-only config has peer IPs: %+v", c)
+	}
+
+	c, err = normalizeWindowsConfig(Config{
 		LocalIP: " 10.200.0.1 ",
 		PeerIP:  "10.200.0.2",
 	})
