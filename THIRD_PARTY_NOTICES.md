@@ -9,8 +9,9 @@ components retain their own licenses:
 - golang.org/x/crypto v0.60.0 (indirect) — BSD-3-Clause
 - golang.org/x/net v0.64.0 (indirect) — BSD-3-Clause
 
-P1 did not add new Go module dependencies; it uses the existing
-`golang.org/x/sys/windows` package and the Windows standard library.
+P1 and P2A did not add new Go module dependencies. P1 uses the existing
+`golang.org/x/sys/windows` package and the Windows standard library; P2A uses
+the existing `quic-go`, `golang.org/x/sys`, and Go standard library.
 
 ## Wintun (external, optional, not included)
 
@@ -18,7 +19,7 @@ Windows TUN support can dynamically load a user-supplied `wintun.dll` at
 runtime. ltmesh does **not** include, link against, copy, or distribute
 Wintun source code, headers, or binaries in this repository or its releases.
 
-- Wintun version referenced for P1 compatibility and testing: 0.14.1
+- Wintun version referenced for P1/P2A compatibility and testing: 0.14.1
   (official package from <https://www.wintun.net/builds/wintun-0.14.1.zip>,
   SHA-256 `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`).
 - Wintun source code: GPL-2.0 (per the official project).

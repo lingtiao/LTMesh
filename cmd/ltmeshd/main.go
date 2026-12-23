@@ -1,19 +1,29 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"ltmesh/internal/identity"
+	"ltmesh/internal/p2p"
+	"ltmesh/internal/rendezvous"
 	"ltmesh/internal/tun"
 	"ltmesh/internal/tunnel"
+)
+
+const (
+	rendezvousPeerPoll        = 500 * time.Millisecond
+	rendezvousRefreshInterval = 30 * time.Second
 )
 
 func main() {
@@ -27,8 +37,8 @@ func run() (retErr error) {
 	var (
 		identityPath = flag.String("identity", "identity.json", "device identity file (created if missing)")
 		name         = flag.String("name", hostname(), "node display name")
-		listenAddr   = flag.String("listen", "0.0.0.0:7777", "QUIC listen address for server mode")
-		connectAddr  = flag.String("connect", "", "remote QUIC address; non-empty enables client mode")
+		listenAddr   = flag.String("listen", "0.0.0.0:7777", "QUIC listen address for manual server mode")
+		connectAddr  = flag.String("connect", "", "remote QUIC address; non-empty enables manual client mode")
 		peerKeyHex   = flag.String("peer-key", "", "pinned peer Ed25519 public key (64 hex chars)")
 		tunName      = flag.String("tun", "ltmesh0", "TUN interface/adapter name")
 		localIP      = flag.String("local-ip", "", "local virtual IPv4 address, for example 10.200.0.1")
@@ -36,6 +46,13 @@ func run() (retErr error) {
 		mtu          = flag.Int("mtu", 1200, "TUN MTU")
 		wintunDLL    = flag.String("wintun-dll", "", "Windows only: path to the user-supplied wintun.dll (default: executable directory, then %SystemRoot%\\System32)")
 		printKey     = flag.Bool("print-key", false, "print public key and exit")
+
+		rendezvousAddr = flag.String("rendezvous", "", "rendezvous server UDP address (host:port); enables rendezvous mode")
+		serverKeyHex   = flag.String("server-key", "", "pinned rendezvous server Ed25519 public key (64 hex chars)")
+		udpListen      = flag.String("udp-listen", "0.0.0.0:0", "direct UDP listen address in rendezvous mode; shared by rendezvous, probes, and peer QUIC")
+		directMode     = flag.Bool("direct", false, "force manual --listen/--connect mode (P0/P1 compatibility)")
+		rendezvousWait = flag.Duration("rendezvous-wait", 30*time.Second, "how long to wait for the peer to register in rendezvous mode")
+		punchTimeout   = flag.Duration("punch-timeout", p2p.DefaultPunchTimeout, "hole-punch and direct QUIC timeout in rendezvous mode")
 	)
 	flag.Parse()
 
@@ -47,6 +64,34 @@ func run() (retErr error) {
 		fmt.Println(id.PublicKeyHex())
 		return nil
 	}
+
+	setFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	rendezvousMode := *rendezvousAddr != ""
+	if *directMode && rendezvousMode {
+		return errors.New("--direct cannot be combined with --rendezvous")
+	}
+	if rendezvousMode {
+		if *serverKeyHex == "" {
+			return errors.New("--server-key is required with --rendezvous")
+		}
+		if setFlags["listen"] || setFlags["connect"] {
+			return errors.New("--listen/--connect are manual-mode flags; use --udp-listen with --rendezvous")
+		}
+		if *rendezvousWait <= 0 {
+			return errors.New("--rendezvous-wait must be positive")
+		}
+		if *punchTimeout <= 0 {
+			return errors.New("--punch-timeout must be positive")
+		}
+	} else {
+		if *serverKeyHex != "" {
+			return errors.New("--server-key requires --rendezvous")
+		}
+		if setFlags["udp-listen"] {
+			return errors.New("--udp-listen requires --rendezvous")
+		}
+	}
 	if *peerKeyHex == "" {
 		return errors.New("--peer-key is required (exchange public keys with --print-key first)")
 	}
@@ -54,8 +99,26 @@ func run() (retErr error) {
 	if err != nil {
 		return fmt.Errorf("invalid --peer-key: %w", err)
 	}
+	if bytes.Equal(peerKey, id.Public) {
+		return errors.New("--peer-key must not be the local public key")
+	}
 	if *localIP == "" || *peerIP == "" {
 		return errors.New("--local-ip and --peer-ip are required")
+	}
+
+	var (
+		serverKey ed25519.PublicKey
+		rvAddr    *net.UDPAddr
+	)
+	if rendezvousMode {
+		serverKey, err = identity.ParsePublicKey(*serverKeyHex)
+		if err != nil {
+			return fmt.Errorf("invalid --server-key: %w", err)
+		}
+		rvAddr, err = net.ResolveUDPAddr("udp", *rendezvousAddr)
+		if err != nil {
+			return fmt.Errorf("invalid --rendezvous address: %w", err)
+		}
 	}
 
 	dev, err := tun.Open(tun.Config{
@@ -87,29 +150,91 @@ func run() (retErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	linkCfg := tunnel.Config{Identity: id, PeerKey: peerKey}
 	var link *tunnel.Link
-	if *connectAddr != "" {
-		linkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		link, err = tunnel.Dial(linkCtx, *connectAddr, linkCfg)
-		cancel()
+	if rendezvousMode {
+		sock, err := p2p.OpenSocket(p2p.SocketConfig{
+			LocalAddr: *udpListen,
+			Identity:  id,
+			PeerKey:   peerKey,
+		})
 		if err != nil {
-			return fmt.Errorf("dial: %w", err)
-		}
-	} else {
-		ln, err := tunnel.Listen(*listenAddr, linkCfg)
-		if err != nil {
-			return fmt.Errorf("listen: %w", err)
+			return fmt.Errorf("open shared UDP socket: %w", err)
 		}
 		defer func() {
-			if err := ln.Close(); err != nil {
-				log.Printf("close listener: %v", err)
+			if err := sock.Close(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("close shared UDP socket: %w", err))
 			}
 		}()
-		log.Printf("listening on %s publicKey=%s", ln.Addr(), id.PublicKeyHex())
-		link, err = ln.Accept(ctx)
+		log.Printf("UDP socket ready local=%s", sock.LocalAddr())
+
+		rv, err := rendezvous.Dial(ctx, sock.Transport(), rvAddr, id, serverKey)
 		if err != nil {
-			return fmt.Errorf("accept: %w", err)
+			return fmt.Errorf("rendezvous: %w", err)
+		}
+		defer func() {
+			if err := rv.Close(); err != nil {
+				log.Printf("close rendezvous: %v", err)
+			}
+		}()
+		log.Printf("rendezvous connected server=%s", rv.RemoteAddr())
+
+		reg, err := rv.Register(ctx, *name, sock.LocalAddr().String())
+		if err != nil {
+			return fmt.Errorf("rendezvous register: %w", err)
+		}
+		log.Printf("rendezvous registered node=%s observed=%s observed_family=%s listen=%s listen_family=%s",
+			reg.PublicKey, reg.Observed, reg.ObservedFamily, reg.Listen, reg.ListenFamily)
+
+		refreshCtx, cancelRefresh := context.WithCancel(ctx)
+		defer cancelRefresh()
+		go refreshRendezvous(refreshCtx, rv, *name, sock.LocalAddr().String())
+
+		peerInfo, err := waitForPeer(ctx, rv, peerKey, *rendezvousWait)
+		if err != nil {
+			return fmt.Errorf("rendezvous query: %w", err)
+		}
+		log.Printf("rendezvous peer found peer=%s observed=%s observed_family=%s listen=%s listen_family=%s",
+			peerInfo.PublicKey, peerInfo.Observed, peerInfo.ObservedFamily, peerInfo.Listen, peerInfo.ListenFamily)
+
+		candidates, err := p2p.SelectCandidates(peerInfo.Observed, peerInfo.Listen, peerInfo.ObservedFamily)
+		if err != nil {
+			return fmt.Errorf("select peer candidates: %w", err)
+		}
+		link, err = p2p.Direct(ctx, sock, id, peerKey, candidates, p2p.DirectOptions{
+			PunchTimeout: *punchTimeout,
+			Logf:         log.Printf,
+		})
+		if err != nil {
+			return err
+		}
+		cancelRefresh()
+		if err := rv.Close(); err != nil {
+			log.Printf("close rendezvous: %v", err)
+		}
+	} else {
+		linkCfg := tunnel.Config{Identity: id, PeerKey: peerKey}
+		if *connectAddr != "" {
+			linkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			link, err = tunnel.Dial(linkCtx, *connectAddr, linkCfg)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("dial: %w", err)
+			}
+		} else {
+			ln, err := tunnel.Listen(*listenAddr, linkCfg)
+			if err != nil {
+				return fmt.Errorf("listen: %w", err)
+			}
+			defer func() {
+				if err := ln.Close(); err != nil {
+					log.Printf("close listener: %v", err)
+				}
+			}()
+			log.Printf("listening on %s publicKey=%s", ln.Addr(), id.PublicKeyHex())
+			link, err = ln.Accept(ctx)
+			if err != nil {
+				return fmt.Errorf("accept: %w", err)
+			}
 		}
 	}
 	defer func() {
@@ -132,6 +257,46 @@ func run() (retErr error) {
 		}
 	}
 	return nil
+}
+
+func waitForPeer(ctx context.Context, rv *rendezvous.Client, peerKey ed25519.PublicKey, timeout time.Duration) (rendezvous.NodeInfo, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		info, err := rv.Query(waitCtx, peerKey)
+		if err == nil {
+			return info, nil
+		}
+		var serverErr *rendezvous.ServerError
+		if !errors.As(err, &serverErr) || serverErr.Code != rendezvous.ErrorPeerNotFound {
+			return rendezvous.NodeInfo{}, err
+		}
+		timer := time.NewTimer(rendezvousPeerPoll)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return rendezvous.NodeInfo{}, fmt.Errorf("peer not found via rendezvous within %s: %w", timeout, waitCtx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func refreshRendezvous(ctx context.Context, rv *rendezvous.Client, name, listen string) {
+	ticker := time.NewTicker(rendezvousRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := rv.Register(ctx, name, listen); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("rendezvous refresh failed: %v", err)
+			}
+		}
+	}
 }
 
 func tunToLink(ctx context.Context, dev tun.Device, link *tunnel.Link) error {

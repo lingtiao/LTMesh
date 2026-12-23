@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -22,6 +24,8 @@ const (
 
 	defaultMaxIdle   = 60 * time.Second
 	defaultKeepAlive = 10 * time.Second
+
+	defaultControlHandshakeTimeout = 10 * time.Second
 )
 
 // Config describes one authenticated peer link endpoint.
@@ -29,6 +33,10 @@ type Config struct {
 	Identity *identity.Identity
 	PeerKey  ed25519.PublicKey
 	Server   bool
+
+	// HandshakeTimeout bounds the control-stream handshake. Zero selects the
+	// default (10s). A context deadline, when earlier, always wins.
+	HandshakeTimeout time.Duration
 }
 
 // Listener accepts authenticated QUIC peers.
@@ -39,11 +47,11 @@ type Listener struct {
 
 // Dial creates an authenticated QUIC link to addr.
 func Dial(ctx context.Context, addr string, cfg Config) (*Link, error) {
-	if cfg.Identity == nil || len(cfg.PeerKey) != ed25519.PublicKeySize {
-		return nil, errors.New("identity and pinned peer key are required")
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
 	}
 	cfg.Server = false
-	tlsConf, err := cfg.Identity.TLSConfig(false, cfg.PeerKey)
+	tlsConf, err := cfg.Identity.TLSConfigWithALPN(false, cfg.PeerKey, ALPN)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +59,36 @@ func Dial(ctx context.Context, addr string, cfg Config) (*Link, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}
-	if err := clientHandshake(ctx, conn); err != nil {
+	if err := clientHandshake(ctx, conn, cfg.HandshakeTimeout); err != nil {
+		_ = conn.CloseWithError(1, "handshake failed")
+		return nil, fmt.Errorf("control handshake: %w", err)
+	}
+	return &Link{conn: conn, local: cfg.Identity.PublicKeyHex(), remote: formatKey(cfg.PeerKey)}, nil
+}
+
+// DialTransport creates an authenticated QUIC link using an existing
+// quic.Transport. It is used when the peer connection must share a UDP socket
+// with rendezvous and hole-punch probes.
+func DialTransport(ctx context.Context, transport *quic.Transport, addr net.Addr, cfg Config) (*Link, error) {
+	if transport == nil {
+		return nil, errors.New("QUIC transport is required")
+	}
+	if addr == nil {
+		return nil, errors.New("peer address is required")
+	}
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	cfg.Server = false
+	tlsConf, err := cfg.Identity.TLSConfigWithALPN(false, cfg.PeerKey, ALPN)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := transport.Dial(ctx, addr, tlsConf, quicConfig())
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", addr, err)
+	}
+	if err := clientHandshake(ctx, conn, cfg.HandshakeTimeout); err != nil {
 		_ = conn.CloseWithError(1, "handshake failed")
 		return nil, fmt.Errorf("control handshake: %w", err)
 	}
@@ -61,11 +98,11 @@ func Dial(ctx context.Context, addr string, cfg Config) (*Link, error) {
 // Listen binds a QUIC listener. Accepted peers must present the configured
 // pinned public key.
 func Listen(addr string, cfg Config) (*Listener, error) {
-	if cfg.Identity == nil || len(cfg.PeerKey) != ed25519.PublicKeySize {
-		return nil, errors.New("identity and pinned peer key are required")
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
 	}
 	cfg.Server = true
-	tlsConf, err := cfg.Identity.TLSConfig(true, cfg.PeerKey)
+	tlsConf, err := cfg.Identity.TLSConfigWithALPN(true, cfg.PeerKey, ALPN)
 	if err != nil {
 		return nil, err
 	}
@@ -76,13 +113,41 @@ func Listen(addr string, cfg Config) (*Listener, error) {
 	return &Listener{ln: ln, cfg: cfg}, nil
 }
 
+// ListenTransport binds a QUIC listener on an existing quic.Transport. It is
+// used for direct peer connections on the shared rendezvous/hole-punch socket.
+func ListenTransport(transport *quic.Transport, cfg Config) (*Listener, error) {
+	if transport == nil {
+		return nil, errors.New("QUIC transport is required")
+	}
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	cfg.Server = true
+	tlsConf, err := cfg.Identity.TLSConfigWithALPN(true, cfg.PeerKey, ALPN)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := transport.Listen(tlsConf, quicConfig())
+	if err != nil {
+		return nil, fmt.Errorf("listen on shared transport: %w", err)
+	}
+	return &Listener{ln: ln, cfg: cfg}, nil
+}
+
+func validateConfig(cfg Config) error {
+	if cfg.Identity == nil || len(cfg.PeerKey) != ed25519.PublicKeySize {
+		return errors.New("identity and pinned peer key are required")
+	}
+	return nil
+}
+
 // Accept waits for one authenticated peer.
 func (l *Listener) Accept(ctx context.Context) (*Link, error) {
 	conn, err := l.ln.Accept(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("accept: %w", err)
 	}
-	if err := serverHandshake(ctx, conn); err != nil {
+	if err := serverHandshake(ctx, conn, l.cfg.HandshakeTimeout); err != nil {
 		_ = conn.CloseWithError(2, "handshake failed")
 		return nil, fmt.Errorf("control handshake: %w", err)
 	}
@@ -160,18 +225,27 @@ func (l *Link) RemoteAddr() string {
 func (l *Link) LocalKey() string  { return l.local }
 func (l *Link) RemoteKey() string { return l.remote }
 
-func clientHandshake(ctx context.Context, conn *quic.Conn) error {
-	stream, err := conn.OpenStreamSync(ctx)
+func clientHandshake(ctx context.Context, conn *quic.Conn, timeout time.Duration) error {
+	hctx, cancel := handshakeContext(ctx, timeout)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(hctx)
 	if err != nil {
-		return err
+		return handshakeIOError("open control stream", err)
 	}
 	defer stream.Close()
+	deadline, _ := hctx.Deadline()
+	if err := stream.SetWriteDeadline(deadline); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
+	if err := stream.SetReadDeadline(deadline); err != nil {
+		return fmt.Errorf("set read deadline: %w", err)
+	}
 	if _, err := stream.Write([]byte(controlHello)); err != nil {
-		return fmt.Errorf("write hello: %w", err)
+		return handshakeIOError("write hello", err)
 	}
 	line, err := bufio.NewReader(stream).ReadString('\n')
 	if err != nil {
-		return fmt.Errorf("read ack: %w", err)
+		return handshakeIOError("read ack", err)
 	}
 	if line != controlAck {
 		return fmt.Errorf("unexpected ack %q", line)
@@ -179,23 +253,54 @@ func clientHandshake(ctx context.Context, conn *quic.Conn) error {
 	return nil
 }
 
-func serverHandshake(ctx context.Context, conn *quic.Conn) error {
-	stream, err := conn.AcceptStream(ctx)
+func serverHandshake(ctx context.Context, conn *quic.Conn, timeout time.Duration) error {
+	hctx, cancel := handshakeContext(ctx, timeout)
+	defer cancel()
+	stream, err := conn.AcceptStream(hctx)
 	if err != nil {
-		return err
+		return handshakeIOError("accept control stream", err)
 	}
 	defer stream.Close()
+	deadline, _ := hctx.Deadline()
+	if err := stream.SetReadDeadline(deadline); err != nil {
+		return fmt.Errorf("set read deadline: %w", err)
+	}
+	if err := stream.SetWriteDeadline(deadline); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
 	line, err := bufio.NewReader(stream).ReadString('\n')
 	if err != nil {
-		return fmt.Errorf("read hello: %w", err)
+		return handshakeIOError("read hello", err)
 	}
 	if line != controlHello {
 		return fmt.Errorf("unexpected hello %q", line)
 	}
 	if _, err := stream.Write([]byte(controlAck)); err != nil {
-		return fmt.Errorf("write ack: %w", err)
+		return handshakeIOError("write ack", err)
 	}
 	return nil
+}
+
+func handshakeContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, handshakeDeadline(ctx, timeout))
+}
+
+func handshakeDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	if timeout <= 0 {
+		timeout = defaultControlHandshakeTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	return deadline
+}
+
+func handshakeIOError(op string, err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: control handshake timed out: %w", op, err)
+	}
+	return fmt.Errorf("%s: %w", op, err)
 }
 
 func quicConfig() *quic.Config {

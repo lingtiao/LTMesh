@@ -154,10 +154,24 @@ func (id *Identity) Certificate() (tls.Certificate, error) {
 
 // TLSConfig builds a TLS 1.3 configuration that authenticates exactly the
 // expected peer Ed25519 public key. Server cert is also used as client cert so
-// authentication works in both directions.
+// authentication works in both directions. The ALPN is the peer data-plane
+// ALPN, ltmesh/0.
 func (id *Identity) TLSConfig(server bool, expectedPeer ed25519.PublicKey) (*tls.Config, error) {
+	return id.TLSConfigWithALPN(server, expectedPeer, "ltmesh/0")
+}
+
+// TLSConfigWithALPN is TLSConfig with an explicit ALPN. It pins the expected
+// peer Ed25519 public key and validates that the peer certificate is a valid
+// self-signed Ed25519 certificate.
+func (id *Identity) TLSConfigWithALPN(server bool, expectedPeer ed25519.PublicKey, alpn string) (*tls.Config, error) {
+	if id == nil {
+		return nil, errors.New("identity is required")
+	}
 	if len(expectedPeer) != ed25519.PublicKeySize {
 		return nil, errors.New("expected peer public key is required")
+	}
+	if alpn == "" {
+		return nil, errors.New("ALPN is required")
 	}
 	cert, err := id.Certificate()
 	if err != nil {
@@ -166,26 +180,15 @@ func (id *Identity) TLSConfig(server bool, expectedPeer ed25519.PublicKey) (*tls
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		Certificates:       []tls.Certificate{cert},
-		NextProtos:         []string{"ltmesh/0"},
+		NextProtos:         []string{alpn},
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return errors.New("peer sent no certificate")
-			}
-			cert, err := x509.ParseCertificate(rawCerts[0])
+			pub, err := PublicKeyFromCertificate(rawCerts)
 			if err != nil {
-				return fmt.Errorf("parse peer certificate: %w", err)
+				return err
 			}
-			pub, ok := cert.PublicKey.(ed25519.PublicKey)
-			if !ok || !bytes.Equal(pub, expectedPeer) {
+			if !bytes.Equal(pub, expectedPeer) {
 				return errors.New("peer public key does not match pinned identity")
-			}
-			if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
-				return fmt.Errorf("peer certificate is not self-signed: %w", err)
-			}
-			now := time.Now()
-			if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-				return errors.New("peer certificate is outside its validity period")
 			}
 			return nil
 		},
@@ -194,4 +197,57 @@ func (id *Identity) TLSConfig(server bool, expectedPeer ed25519.PublicKey) (*tls
 		cfg.ClientAuth = tls.RequireAnyClientCert
 	}
 	return cfg, nil
+}
+
+// ServerTLSConfig builds a TLS 1.3 server configuration that requires a client
+// certificate and accepts any valid self-signed Ed25519 client identity. The
+// caller must derive the authenticated node public key from the TLS connection
+// state; it must never trust a node ID supplied in an application message.
+func (id *Identity) ServerTLSConfig(alpn string) (*tls.Config, error) {
+	if id == nil {
+		return nil, errors.New("identity is required")
+	}
+	if alpn == "" {
+		return nil, errors.New("ALPN is required")
+	}
+	cert, err := id.Certificate()
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{alpn},
+		ClientAuth:   tls.RequireAnyClientCert,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			_, err := PublicKeyFromCertificate(rawCerts)
+			return err
+		},
+	}, nil
+}
+
+// PublicKeyFromCertificate parses the first certificate and verifies that it
+// is a currently valid, self-signed Ed25519 certificate. It returns a copy of
+// the Ed25519 public key. TLS 1.3 CertificateVerify separately proves that the
+// peer holds the corresponding private key.
+func PublicKeyFromCertificate(rawCerts [][]byte) (ed25519.PublicKey, error) {
+	if len(rawCerts) == 0 {
+		return nil, errors.New("peer sent no certificate")
+	}
+	cert, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse peer certificate: %w", err)
+	}
+	pub, ok := cert.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("peer certificate does not contain an Ed25519 public key")
+	}
+	if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
+		return nil, fmt.Errorf("peer certificate is not self-signed: %w", err)
+	}
+	now := time.Now()
+	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return nil, errors.New("peer certificate is outside its validity period")
+	}
+	return append(ed25519.PublicKey(nil), pub...), nil
 }
