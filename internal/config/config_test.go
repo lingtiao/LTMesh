@@ -1,0 +1,343 @@
+package config
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"ltmesh/internal/identity"
+)
+
+func mustIdentity(t *testing.T) *identity.Identity {
+	t.Helper()
+	id, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func peerFor(t *testing.T, id *identity.Identity, name, ip string) Peer {
+	t.Helper()
+	return Peer{Name: name, PublicKey: id.PublicKeyHex(), VirtualIP: ip}
+}
+
+func validConfig(t *testing.T, local *identity.Identity) *Config {
+	t.Helper()
+	peer := mustIdentity(t)
+	return &Config{
+		Name:       "node-a",
+		VirtualIP:  "10.200.0.1",
+		Rendezvous: "203.0.113.10:7778",
+		ServerKey:  mustIdentity(t).PublicKeyHex(),
+		Relay:      "203.0.113.10:7779",
+		RelayKey:   mustIdentity(t).PublicKeyHex(),
+		Peers:      []Peer{peerFor(t, peer, "node-b", "10.200.0.2")},
+	}
+}
+
+func TestValidateDefaultsAndCanonicalization(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	cfg := &Config{
+		Name:       "  node-a  ",
+		VirtualIP:  " 10.200.0.1 ",
+		Rendezvous: "203.0.113.10:7778",
+		ServerKey:  strings.ToUpper(mustIdentity(t).PublicKeyHex()),
+		Peers: []Peer{{
+			Name:      " node-b ",
+			PublicKey: strings.ToUpper(peer.PublicKeyHex()),
+			VirtualIP: " 10.200.0.2 ",
+		}},
+	}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Name != "node-a" || cfg.VirtualIP != "10.200.0.1" {
+		t.Fatalf("canonical node fields = %q, %q", cfg.Name, cfg.VirtualIP)
+	}
+	if cfg.TUN != DefaultTUN || cfg.MTU != DefaultMTU || cfg.UDPListen != DefaultUDPListen {
+		t.Fatalf("defaults = tun=%q mtu=%d udp=%q", cfg.TUN, cfg.MTU, cfg.UDPListen)
+	}
+	if cfg.RendezvousWait.Duration() != DefaultRendezvousWait ||
+		cfg.PunchTimeout.Duration() != DefaultPunchTimeout ||
+		cfg.RelayWait.Duration() != DefaultRelayWait {
+		t.Fatalf("duration defaults = %s, %s, %s", cfg.RendezvousWait.Duration(), cfg.PunchTimeout.Duration(), cfg.RelayWait.Duration())
+	}
+	if cfg.Peers[0].Name != "node-b" || cfg.Peers[0].PublicKey != peer.PublicKeyHex() || cfg.Peers[0].VirtualIP != "10.200.0.2" {
+		t.Fatalf("peer canonicalization = %+v", cfg.Peers[0])
+	}
+	if cfg.ServerKey != strings.ToLower(cfg.ServerKey) {
+		t.Fatalf("server key was not canonicalized: %q", cfg.ServerKey)
+	}
+}
+
+func TestParseJSONAndUnknownField(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	text := `{
+		"name": "node-a",
+		"virtual_ip": "10.200.0.1",
+		"rendezvous": "203.0.113.10:7778",
+		"server_key": "` + mustIdentity(t).PublicKeyHex() + `",
+		"relay": "203.0.113.10:7779",
+		"relay_key": "` + mustIdentity(t).PublicKeyHex() + `",
+		"rendezvous_wait": "12s",
+		"punch_timeout": 7,
+		"relay_wait": "9s",
+		"peers": [{"name":"node-b","public_key":"` + peer.PublicKeyHex() + `","virtual_ip":"10.200.0.2","relay":false}]
+	}`
+	cfg, err := Parse([]byte(text), local.Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RendezvousWait.Duration().Seconds() != 12 || cfg.PunchTimeout.Duration().Seconds() != 7 || cfg.RelayWait.Duration().Seconds() != 9 {
+		t.Fatalf("durations = %s, %s, %s", cfg.RendezvousWait.Duration(), cfg.PunchTimeout.Duration(), cfg.RelayWait.Duration())
+	}
+	if cfg.Peers[0].Relay == nil || *cfg.Peers[0].Relay {
+		t.Fatalf("peer relay = %v, want false", cfg.Peers[0].Relay)
+	}
+
+	if _, err := Parse([]byte(`{"name":"node-a","virtual_ip":"10.200.0.1","unknown":1}`), local.Public); err == nil {
+		t.Fatal("unknown field was accepted")
+	}
+	if _, err := Parse([]byte(`{"name":"node-a","virtual_ip":"10.200.0.1"} {}`), local.Public); err == nil {
+		t.Fatal("trailing JSON was accepted")
+	}
+	if _, err := Parse([]byte(``), local.Public); err == nil {
+		t.Fatal("empty config was accepted")
+	}
+}
+
+func TestRejectDuplicateAndLocalPeer(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	base := validConfig(t, local)
+
+	cfg := *base
+	cfg.Peers = []Peer{
+		peerFor(t, peer, "node-b", "10.200.0.2"),
+		peerFor(t, peer, "node-c", "10.200.0.3"),
+	}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "duplicates") {
+		t.Fatalf("duplicate peer key error = %v", err)
+	}
+
+	cfg = *base
+	cfg.Peers = []Peer{
+		peerFor(t, peer, "node-b", "10.200.0.2"),
+		peerFor(t, mustIdentity(t), "node-c", "10.200.0.2"),
+	}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "duplicates") {
+		t.Fatalf("duplicate peer IP error = %v", err)
+	}
+
+	cfg = *base
+	cfg.Peers = []Peer{{
+		Name:      "node-b",
+		PublicKey: local.PublicKeyHex(),
+		VirtualIP: "10.200.0.2",
+	}}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "local public key") {
+		t.Fatalf("local peer key error = %v", err)
+	}
+
+	cfg = *base
+	cfg.Peers = []Peer{{
+		Name:      "node-b",
+		PublicKey: peer.PublicKeyHex(),
+		VirtualIP: "10.200.0.1",
+	}}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "local virtual_ip") {
+		t.Fatalf("local peer IP error = %v", err)
+	}
+}
+
+func TestRejectInvalidVirtualIPs(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	for _, ip := range []string{"", "not-an-ip", "fd00::1", "127.0.0.1", "224.0.0.1", "255.255.255.255", "0.0.0.0"} {
+		cfg := validConfig(t, local)
+		cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: ip}}
+		if err := cfg.Validate(local.Public); err == nil {
+			t.Fatalf("invalid peer virtual_ip %q was accepted", ip)
+		}
+		cfg = validConfig(t, local)
+		cfg.VirtualIP = ip
+		if err := cfg.Validate(local.Public); err == nil {
+			t.Fatalf("invalid node virtual_ip %q was accepted", ip)
+		}
+	}
+}
+
+func TestRejectPeerLimit(t *testing.T) {
+	local := mustIdentity(t)
+	cfg := validConfig(t, local)
+	cfg.Peers = make([]Peer, MaxPeers+1)
+	for i := range cfg.Peers {
+		cfg.Peers[i] = peerFor(t, mustIdentity(t), "peer-"+string(rune('a'+i%26))+"-"+string(rune('0'+i/26)), "10.201."+string(rune('0'+i/26))+".1")
+	}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "maximum") {
+		t.Fatalf("peer limit error = %v", err)
+	}
+}
+
+func TestRejectInvalidDurationsAndMTU(t *testing.T) {
+	local := mustIdentity(t)
+	cfg := validConfig(t, local)
+	cfg.PunchTimeout = Duration(-1)
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("negative duration was accepted")
+	}
+	cfg = validConfig(t, local)
+	cfg.MTU = 4097
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("MTU above E2E maximum was accepted")
+	}
+	cfg = validConfig(t, local)
+	cfg.MTU = 67
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("MTU below minimum was accepted")
+	}
+	var d Duration
+	if err := json.Unmarshal([]byte(`"not-a-duration"`), &d); err == nil {
+		t.Fatal("invalid duration string was accepted")
+	}
+	if err := json.Unmarshal([]byte(`{"x":1}`), &d); err == nil {
+		t.Fatal("object duration was accepted")
+	}
+}
+
+func TestRelayAndForceRelayValidation(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	base := validConfig(t, local)
+
+	// No rendezvous and no relay is unusable.
+	cfg := *base
+	cfg.Rendezvous, cfg.ServerKey = "", ""
+	cfg.Relay, cfg.RelayKey = "", ""
+	cfg.Peers = []Peer{peerFor(t, peer, "node-b", "10.200.0.2")}
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("peer without rendezvous or relay was accepted")
+	}
+
+	// Relay-only without rendezvous is allowed.
+	cfg = *base
+	cfg.Rendezvous, cfg.ServerKey = "", ""
+	cfg.Peers = []Peer{peerFor(t, peer, "node-b", "10.200.0.2")}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("relay-only config rejected: %v", err)
+	}
+	if !cfg.EffectivePeerRelay(cfg.Peers[0]) || cfg.EffectivePeerForceRelay(cfg.Peers[0]) {
+		t.Fatalf("relay-only effective flags = relay %v force %v", cfg.EffectivePeerRelay(cfg.Peers[0]), cfg.EffectivePeerForceRelay(cfg.Peers[0]))
+	}
+
+	// Peer relay=false disables relay; with rendezvous it is direct-only.
+	cfg = *base
+	relayFalse := false
+	cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.2", Relay: &relayFalse}}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("direct-only peer rejected: %v", err)
+	}
+	if cfg.EffectivePeerRelay(cfg.Peers[0]) {
+		t.Fatal("relay=false did not disable relay")
+	}
+
+	// relay=true requires relay configuration.
+	cfg = *base
+	cfg.Relay, cfg.RelayKey = "", ""
+	relayTrue := true
+	cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.2", Relay: &relayTrue}}
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("relay=true without relay config was accepted")
+	}
+
+	// force_relay requires relay configuration and conflicts with relay=false.
+	cfg = *base
+	cfg.Relay, cfg.RelayKey = "", ""
+	cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.2", ForceRelay: true}}
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("force_relay without relay config was accepted")
+	}
+	cfg = *base
+	cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.2", ForceRelay: true, Relay: &relayFalse}}
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("force_relay with relay=false was accepted")
+	}
+
+	// Node-level force_relay forces all peers and requires relay.
+	cfg = *base
+	cfg.ForceRelay = true
+	cfg.Peers = []Peer{peerFor(t, peer, "node-b", "10.200.0.2")}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("node force_relay rejected: %v", err)
+	}
+	if !cfg.EffectivePeerForceRelay(cfg.Peers[0]) {
+		t.Fatal("node force_relay did not force peer")
+	}
+	cfg = *base
+	cfg.ForceRelay = true
+	cfg.Peers = []Peer{{Name: "node-b", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.2", Relay: &relayFalse}}
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("node force_relay with peer relay=false was accepted")
+	}
+}
+
+func TestEndpointPairValidation(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	base := validConfig(t, local)
+	for _, mutate := range []func(*Config){
+		func(c *Config) { c.ServerKey = "" },
+		func(c *Config) { c.Rendezvous = "" },
+		func(c *Config) { c.RelayKey = "" },
+		func(c *Config) { c.Relay = "" },
+		func(c *Config) { c.ServerKey = "not-a-key" },
+		func(c *Config) { c.Relay = "not-an-address" },
+	} {
+		cfg := *base
+		cfg.Peers = []Peer{peerFor(t, peer, "node-b", "10.200.0.2")}
+		mutate(&cfg)
+		if err := cfg.Validate(local.Public); err == nil {
+			t.Fatalf("invalid endpoint/key pair was accepted: %+v", cfg)
+		}
+	}
+}
+
+func TestPeerKeyHelperAndCanonicalDuplicate(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	cfg := &Config{
+		Name:      "node-a",
+		VirtualIP: "10.200.0.1",
+		Relay:     "203.0.113.10:7779",
+		RelayKey:  mustIdentity(t).PublicKeyHex(),
+		Peers: []Peer{
+			{Name: "node-b", PublicKey: strings.ToUpper(peer.PublicKeyHex()), VirtualIP: "10.200.0.2"},
+			{Name: "node-c", PublicKey: peer.PublicKeyHex(), VirtualIP: "10.200.0.3"},
+		},
+	}
+	if err := cfg.Validate(local.Public); err == nil || !strings.Contains(err.Error(), "duplicates") {
+		t.Fatalf("case-insensitive duplicate key error = %v", err)
+	}
+	cfg.Peers = cfg.Peers[:1]
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Peers[0].PeerKey(); err != nil {
+		t.Fatalf("PeerKey helper failed: %v", err)
+	}
+	if _, err := cfg.Peers[0].PeerIP(); err != nil {
+		t.Fatalf("PeerIP helper failed: %v", err)
+	}
+}
+
+func TestEmptyPeersRejected(t *testing.T) {
+	local := mustIdentity(t)
+	cfg := validConfig(t, local)
+	cfg.Peers = nil
+	if err := cfg.Validate(local.Public); err == nil {
+		t.Fatal("empty peers was accepted")
+	}
+}

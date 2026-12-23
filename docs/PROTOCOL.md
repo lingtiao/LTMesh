@@ -1,6 +1,6 @@
-# ltmesh P0/P1/P2A/P2B 线协议
+# ltmesh P0/P1/P2A/P2B/P3A 线协议
 
-P2B 不修改 P0/P1 的数据面协议：ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷均与 P0/P1 相同。P2A 新增独立的 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立的 relay 控制协议、relay 帧和端到端加密记录层。
+P3A 不修改 P0/P1/P2A/P2B 的线格式：ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷、rendezvous 协议、relay 控制协议、relay 帧和 E2E 记录层均保持不变。P3A 增加的是多 peer 语义：一个节点一个 TUN、多个 peer `/32`、共享 UDP socket/QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个支持多会话的 relay 连接。P2A 新增独立 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立 relay 控制协议、relay 帧和端到端加密记录层。
 
 ## 1. 数据面传输
 
@@ -58,6 +58,18 @@ relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承
 8. relay 只转发不透明帧；E2E 会话失败、序列错误、重放、认证失败或超时都会关闭会话。
 
 `--force-relay` 直接执行第 2 步之后的 relay 流程，跳过 rendezvous/打洞/直连。未配置 relay 时，第 8 步失败后返回错误，不建立中继。
+
+### 3.4 多 peer 配置模式（P3A）
+
+1. 节点加载身份和 `--config` JSON；配置在打开 TUN 之前完成校验。
+2. 创建一个 TUN，配置一个本地 `/32` 虚拟 IP 和每个 peer 的 `/32` host route。
+3. 创建一个共享 UDP socket / QUIC transport；按配置 peer 集合建立允许列表。
+4. 如果配置了 rendezvous，节点只注册一次；各 peer 独立查询自己的对端元数据。
+5. 创建一个多 peer 直连 listener（如存在可直连 peer）；TLS 认证后按客户端公钥映射到配置 peer。
+6. 如果配置了 relay 且存在 relay peer，节点只建立一条 relay 连接并只注册一次。
+7. 每个 peer 独立执行“查询 rendezvous → 尝试直连/打洞 → 直连失败且允许时回退 relay → 链路握手（直连 TLS/控制握手或 relay E2E）→ 转发”；peer 之间不共享链路、候选表、发送队列或会话。
+8. 从 TUN 读到的 IPv4 包按目的地址精确查找 peer；命中进入该 peer 的发送队列，未命中丢弃并计数，不广播、不跨 peer。
+9. 一个 peer 断开、失败或发送阻塞只影响该 peer；其他 peer 继续。进程退出时清理所有 peer 链路、共享资源、TUN 和本进程创建的每 peer 路由。
 
 ## 4. Rendezvous 控制协议
 
@@ -167,6 +179,7 @@ relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承
 
 - 注册 TTL 默认 90 秒；客户端每 30 秒刷新。连接断开时服务端删除该连接的注册。
 - 同一公钥的新连接注册会替换旧注册，旧连接被关闭。
+- 多 peer 节点只注册一次，使用同一个 rendezvous 连接按不同 peer 公钥并发查询；不会为每个 peer 重复注册导致旧连接被替换。
 - 每连接令牌桶默认 10 请求/秒、突发 20；最大并发连接 1024；最大在线注册 4096；单连接最多 8 条入站流；单请求读写超时 5 秒。
 - 服务端只返回精确公钥查询结果，不提供节点枚举；不转发业务数据。
 
@@ -188,20 +201,21 @@ relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承
 
 - 总长度固定 166 字节
 - 签名输入：域分隔字符串 `ltmesh-p2p-probe-v1` 后接偏移 0..101 的完整头部
-- 接收方必须验证：magic、版本、类型、`sender == 已配置对端公钥`、`recipient == 本地公钥`、时间戳在 ±30 秒内、Ed25519 签名有效
-- 只对通过验证的 request 向来源地址回复 response；不回复未知/无效包
+- 接收方必须验证：magic、版本、类型、`sender` 在配置 peer 允许集合内、`recipient == 本地公钥`、时间戳在 ±30 秒内、Ed25519 签名有效
+- 多 peer socket 使用 `PeerProbeEvents()` 返回 `{peer_key, source_addr}`；单 peer 兼容接口 `ProbeEvents()` 仍返回来源地址。一个 peer 的探测事件只进入该 peer 的候选表。
+- 只对通过验证的 request 向实际来源地址回复 response；response 的 recipient 是该请求的 sender；不回复未知/无效包
 - 首字节 `0x00` 不是合法 QUIC 长/短包头；共享 socket 的解复用器按 magic 截获探测包，其余数据包交给 QUIC
 - 畸形探测包被丢弃，不 panic；未知非探测包由 QUIC 处理
 
 ## 6. 候选地址、发起方与超时
 
-- 候选顺序：observed 地址优先，其次 listen 地址；IPv4 优先于 IPv6；去重；通配 listen 地址跳过
-- 收到有效探测包的源地址会作为 reflexive 候选加入
-- 发起方：比较双方 Ed25519 公钥字节，较小的一方发起 QUIC dial，较大的一方等待 accept
-- 双方都创建监听；响应方接受第一条有效链路后关闭监听，后续重复连接被拒绝
+- 每个 peer 有独立候选表：observed 地址优先，其次 listen 地址；IPv4 优先于 IPv6；去重；通配 listen 地址跳过；收到该 peer 有效探测包的源地址作为 reflexive 候选加入
+- 发起方：对每个 peer 分别比较双方 Ed25519 公钥字节，较小的一方发起该 peer 的 QUIC dial，较大的一方等待该 peer 的 inbound link
+- 多 peer 节点只创建一个共享 listener；响应方按 TLS 认证后的 peer 公钥接收该 peer 的 inbound link；重复 link、非响应方 link、未知 peer 和 force-relay peer 的 inbound link 会被关闭
+- 单 peer 模式保留 `p2p.Direct` 的“双方各自监听、响应方接受后关闭监听”行为；多 peer 模式使用 `p2p.PeerDirect` 和共享 listener，不创建每 peer listener
 - 默认：打洞总超时 20 秒（`--punch-timeout`），单次 dial 3 秒，控制握手 10 秒，探测间隔 250 毫秒，初始打洞延迟 200 毫秒，候选重试间隔 500 毫秒
-- 等待对端注册默认 30 秒（`--rendezvous-wait`）
-- 失败返回 `direct connection failed`，不建立数据面；未配置 relay 时不静默降级，配置 relay 时由上层继续 relay 回退
+- 等待对端注册默认 30 秒（`--rendezvous-wait`）；每个 peer 独立等待和超时
+- 单个 peer 失败返回该 peer 的 `direct connection failed`，不取消其他 peer；未配置 relay 时不静默降级，配置 relay 时该 peer 继续 relay 回退
 
 ## 7. Relay 控制协议
 
@@ -304,9 +318,11 @@ relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承
 
 - 注册 TTL 默认 90 秒，客户端每 30 秒刷新；连接断开、注册过期或同一公钥的新连接注册会清理/替换旧注册。
 - 同一公钥的新连接注册会关闭旧连接。
+- 多 peer 节点只建立一条 relay 连接并只注册一次；同一连接上可为不同 peer 建立多个并发会话。客户端会话按 session ID 独立映射；关闭一个会话不影响其他会话。
 - 只有已注册节点能发起 `session_open`；目标必须已注册；目标为自身会被拒绝。
-- relay 只按目标节点公钥路由，不接受任意 `IP:port`；目标客户端还会用 `--peer-key` 校验发起方。
-- 默认限制：最大并发连接 1024；最大在线注册 4096；最大会话 1024；单连接最多 32 条入站流；控制消息 4096 字节；relay 帧 8192 字节；每方向队列 32 帧；每连接控制令牌桶 10 请求/秒（突发 20）；每节点数据 2000 帧/秒（突发 4000）和 4 MiB/s（突发 8 MiB）；会话建立超时 10 秒；会话空闲超时 2 分钟；单会话载荷字节预算 64 MiB。
+- relay 只按目标节点公钥路由，不接受任意 `IP:port`；目标客户端还会用自己的 peer 允许集合（单 peer 模式下为 `--peer-key`）校验发起方。
+- 同一连接上的多个控制流并发处理，避免一个 peer 的 `session_open` 等待阻塞同一节点的其他会话；每个会话的数据流仍按 session ID 配对。
+- 默认限制：最大并发连接 1024；最大在线注册 4096；最大会话 1024；单连接最多 256 条入站流；控制消息 4096 字节；relay 帧 8192 字节；每方向队列 32 帧；每连接控制令牌桶 10 请求/秒（突发 20）；每节点数据 2000 帧/秒（突发 4000）和 4 MiB/s（突发 8 MiB）；会话建立超时 10 秒；会话空闲超时 2 分钟；单会话载荷字节预算 64 MiB。
 - 目标未注册、目标拒绝、目标超时、目标不可达、会话 ID 重复、会话表满、发起方未注册、目标为自身等情况都会关闭会话并返回错误。
 - 服务端只记录节点公钥、会话 ID、注册/会话打开/关闭原因等元数据；不记录载荷、私钥、E2E 会话密钥或 TUN 明文。
 
@@ -364,7 +380,7 @@ Confirm（发起方 → 响应方，50 字节）
 ```
 
 - 临时密钥：每会话独立生成 X25519 密钥对；Hello/Reply 中的 `ephemeral` 是 32 字节 X25519 公钥
-- 身份绑定：Hello/Reply 同时携带双方 Ed25519 公钥；接收方必须校验这些公钥与本地身份和 `--peer-key` 一致
+- 身份绑定：Hello/Reply 同时携带双方 Ed25519 公钥；接收方必须校验这些公钥与本地身份和该会话 peer 公钥一致（单 peer 模式为 `--peer-key`，多 peer 模式为配置的 peer `public_key`）
 - 签名：
   - Hello 签名输入：`ltmesh-e2e-hello-v1` + Hello 前 146 字节
   - Reply 签名输入：`ltmesh-e2e-reply-v1` + 完整 Hello + Reply 前 146 字节
@@ -400,6 +416,8 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 - 配置 `--relay`（未加 `--force-relay`）：必须同时配置 `--rendezvous`、`--server-key`、`--relay`、`--relay-key`；先尝试 P2A 直连，失败后自动 relay。
 - 直连成功：不连接 relay，relay 日志中不应出现该节点会话。
 - `--force-relay`：纯 relay 测试模式，跳过 rendezvous/直连；必须配置 `--relay`、`--relay-key`、`--peer-key` 和 TUN 参数；不能与 `--direct`、`--listen`、`--connect` 同时使用。
+- 多 peer 配置模式：每个 peer 独立执行直连和 relay 回退。节点级 `relay`/`relay_key` 提供 relay 能力；peer 级 `relay` 可覆盖该 peer 是否允许 relay；peer 级 `force_relay` 跳过该 peer 直连；节点级 `force_relay` 强制所有 peer 跳过直连。没有 rendezvous 时，peer 必须允许 relay，否则配置错误。
+- 多 peer 模式所有 peer 复用同一个共享 UDP socket 和同一条 relay 连接；每个 peer 有独立 session ID、E2E 状态和关闭句柄；一个 peer 的 relay 失败不影响其他 peer 的直连或其他 relay 会话。
 - relay 模式双方按公钥字典序确定发起方；发起方重试 `session_open` 直到目标注册或 `--relay-wait` 超时；响应方等待 `session_request`。
 - `--relay`/`--force-relay` 复用 rendezvous 的共享 UDP socket；relay 连接固定 `--relay-key`。
 - 客户端日志只输出节点公钥、relay 地址、会话 ID、角色和错误原因；不输出私钥、E2E 会话密钥、TUN 明文或 relay 载荷。
@@ -408,8 +426,70 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 
 - 不提供 `--rendezvous` 且不提供 `--relay`/`--force-relay` 时，原有 `--listen`/`--connect` 手工直连和 `LTMESH/0` / `OK` 握手保持兼容
 - `--direct` 可显式强制手工模式；`--listen`/`--connect` 不能与 `--rendezvous`、`--relay` 或 `--force-relay` 同时使用
-- 当前只接受一个预设对端和一组 `/32` 虚拟 IPv4 地址；多节点和路由控制留给后续阶段
-- relay 只支持单客户端同一时间一个活跃/待处理会话，不做多会话复用、跨节点路由或通用代理
+- 单 peer 模式仍只接受一个预设对端和一组 `/32` 虚拟 IPv4 地址；`--config` 多 peer 模式接受 1..64 个 peer，每个 peer 一个 `/32` 虚拟 IPv4 地址
+- 多 peer 节点只使用一个 TUN、一个本地虚拟 IP、一个共享 UDP socket/QUIC transport、一个多 peer listener、一个 rendezvous 连接和一个支持多会话的 relay 连接
+- relay 客户端支持同一节点连接上的多个并发会话，按 peer 公钥和 session ID 映射；服务端同一连接的控制流并发处理；不做跨节点路由或通用代理
 - Windows 侧 TUN 的创建需要管理员权限；`--print-key`、`ltmesh-server`、`ltmesh-relay` 不需要；Windows 防火墙不由本程序修改
 - relay 有注册/会话/帧/队列/速率/字节预算限制；未配置 relay 时，端口受限 NAT 后的双方仍会直连失败
-- 当前无多节点、账号、GUI、移动端、服务发布、LAN 网关；relay 不是通用 VPN 服务
+- 当前无自动虚拟 IP 分配、账号、GUI、移动端、服务发布、LAN 网关；relay 不是通用 VPN 服务
+
+## 12. 多 peer 配置模式（P3A）
+
+### 12.1 JSON 结构
+
+```json
+{
+  "name": "node-a",
+  "virtual_ip": "10.200.0.1",
+  "tun": "ltmesh0",
+  "mtu": 1200,
+  "udp_listen": "0.0.0.0:0",
+  "rendezvous": "203.0.113.10:7778",
+  "server_key": "<64 位小写十六进制>",
+  "relay": "203.0.113.10:7779",
+  "relay_key": "<64 位小写十六进制>",
+  "rendezvous_wait": "30s",
+  "punch_timeout": "20s",
+  "relay_wait": "30s",
+  "force_relay": false,
+  "peers": [
+    {
+      "name": "node-b",
+      "public_key": "<64 位小写十六进制>",
+      "virtual_ip": "10.200.0.2",
+      "relay": true,
+      "force_relay": false
+    }
+  ]
+}
+```
+
+- 节点级字段：`name`、`virtual_ip`、`tun`、`mtu`、`udp_listen`、`rendezvous`/`server_key`、`relay`/`relay_key`、`rendezvous_wait`、`punch_timeout`、`relay_wait`、`force_relay`。
+- peer 字段：`name`、`public_key`、`virtual_ip`、可选 `relay`（布尔覆盖）和 `force_relay`。
+- 时长接受 Go duration 字符串（如 `"30s"`）或整数秒；省略/0 使用默认值（rendezvous_wait 30s、punch_timeout 20s、relay_wait 30s）。
+- 默认：tun=`ltmesh0`、mtu=1200、udp_listen=`0.0.0.0:0`。
+- `rendezvous`/`server_key` 必须成对；`relay`/`relay_key` 必须成对。`force_relay`、peer `relay: true` 或 peer `force_relay: true` 需要节点级 relay；没有 rendezvous 时 peer 必须允许 relay。
+- peer 公钥不能等于本地公钥、不能重复；peer 虚拟 IP 不能等于本地、不能重复；虚拟 IP 必须是合法 IPv4，拒绝回环、组播、广播、未指定；peer 名称唯一；peer 数量 1..64；MTU 68..4096。
+- 未知 JSON 字段、尾随 JSON、非法 key/IP/地址/时长/MTU、重复项和非法 relay/force 组合都会在 TUN 打开前失败。
+
+### 12.2 多 peer 数据面语义
+
+- 节点只创建一个 TUN；本地虚拟 IP 一个；每个 peer 一个 `/32` host route（Linux）或非持久 IP Helper 路由（Windows）。
+- 从 TUN 读到的 IPv4 包按目的 IPv4 精确查找 peer；命中进入该 peer 的独立发送队列；未知目的地址丢弃并计数，不广播、不跨 peer 发送。
+- 每个 peer 收到的包写入同一个 TUN；TUN 写路径使用有界队列；每个 peer 的发送队列、probe 事件、候选表、链路、统计和清理独立。
+- 一个 peer 断开、失败、超时或发送阻塞只影响该 peer；其他 peer 继续。
+- 进程退出时关闭所有 peer 链路、relay 多会话、rendezvous、共享 socket、多 peer listener 和 TUN，并删除本进程创建的每 peer 路由。
+
+### 12.3 共享资源与映射
+
+- 一个 UDP socket / QUIC transport：rendezvous、直连/多 peer listener 和 relay 共用。
+- 一个 rendezvous 连接：节点只注册一次；各 peer 独立查询；不会为每个 peer 重复注册替换旧连接。
+- 一个 relay 连接：节点只注册一次；同一连接可承载多个 peer 会话；每个会话有独立 session ID、E2E 密钥/序列和关闭句柄。
+- 一个多 peer 直连 listener：TLS 认证后按客户端公钥映射到配置 peer；未配置公钥、重复 link、非响应方 link、force-relay peer 的 inbound link 会被关闭。
+- 每个 peer 有独立 inbound direct/relay channel、probe channel、发送队列和统计；慢 peer 不会阻塞其他 peer。
+
+### 12.4 兼容性
+
+- 单 peer `--listen`/`--connect`、`--rendezvous`、`--relay`/`--force-relay` 的线格式和行为保持不变。
+- `--config` 与单 peer flag 互斥；`--print-key` 优先且不需要 TUN/读取配置；`--wintun-dll` 仍通过 CLI 提供。
+- 多 peer 模式不做自动虚拟 IP 分配、账号、服务发布、LAN 网关、GUI、移动端、断线重连或跨节点路由。

@@ -25,25 +25,26 @@ const (
 )
 
 type incomingSession struct {
-	id  [SessionIDSize]byte
-	err error
+	id      [SessionIDSize]byte
+	peerKey ed25519.PublicKey
+	err     error
 }
 
 // Client is one authenticated QUIC connection to a relay server. It supports
-// one active relay session at a time with the configured peer public key.
+// multiple concurrent relay sessions, each with its own peer public key, over
+// one node registration/connection.
 type Client struct {
-	conn     *quic.Conn
-	identity *identity.Identity
-	peerKey  ed25519.PublicKey
+	conn         *quic.Conn
+	identity     *identity.Identity
+	allowedPeers map[string]ed25519.PublicKey
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu        sync.Mutex
-	active    *Session
-	pending   bool
-	pendingID [SessionIDSize]byte
-	incoming  chan incomingSession
+	mu       sync.Mutex
+	sessions map[[SessionIDSize]byte]*Session
+	pending  map[[SessionIDSize]byte]ed25519.PublicKey
+	incoming chan incomingSession
 
 	closeOnce sync.Once
 	closeErr  error
@@ -51,8 +52,17 @@ type Client struct {
 
 // Dial connects to a relay server using the caller's QUIC transport. The
 // server's Ed25519 public key is pinned; the client presents its own
-// self-signed Ed25519 certificate.
+// self-signed Ed25519 certificate. This legacy form allows one peer key.
 func Dial(ctx context.Context, transport *quic.Transport, serverAddr *net.UDPAddr, id *identity.Identity, serverKey ed25519.PublicKey, peerKey ed25519.PublicKey) (*Client, error) {
+	if len(peerKey) != ed25519.PublicKeySize {
+		return nil, errors.New("authorized peer public key is required")
+	}
+	return DialWithPeers(ctx, transport, serverAddr, id, serverKey, []ed25519.PublicKey{peerKey})
+}
+
+// DialWithPeers connects to a relay server and allows sessions with any of the
+// supplied peer public keys over this single registration/connection.
+func DialWithPeers(ctx context.Context, transport *quic.Transport, serverAddr *net.UDPAddr, id *identity.Identity, serverKey ed25519.PublicKey, peerKeys []ed25519.PublicKey) (*Client, error) {
 	if transport == nil {
 		return nil, errors.New("QUIC transport is required")
 	}
@@ -65,8 +75,25 @@ func Dial(ctx context.Context, transport *quic.Transport, serverAddr *net.UDPAdd
 	if len(serverKey) != ed25519.PublicKeySize {
 		return nil, errors.New("pinned relay server key is required")
 	}
-	if len(peerKey) != ed25519.PublicKeySize {
-		return nil, errors.New("authorized peer public key is required")
+	if len(peerKeys) == 0 {
+		return nil, errors.New("at least one authorized peer public key is required")
+	}
+	allowed := make(map[string]ed25519.PublicKey, len(peerKeys))
+	for _, peerKey := range peerKeys {
+		if len(peerKey) != ed25519.PublicKeySize {
+			return nil, errors.New("authorized peer public key is required")
+		}
+		if bytes.Equal(peerKey, id.Public) {
+			return nil, errors.New("authorized peer public key must not equal the local public key")
+		}
+		hexKey := hex.EncodeToString(peerKey)
+		if _, exists := allowed[hexKey]; exists {
+			continue
+		}
+		allowed[hexKey] = append(ed25519.PublicKey(nil), peerKey...)
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("at least one authorized peer public key is required")
 	}
 	tlsConf, err := id.TLSConfigWithALPN(false, serverKey, ALPN)
 	if err != nil {
@@ -78,12 +105,14 @@ func Dial(ctx context.Context, transport *quic.Transport, serverAddr *net.UDPAdd
 	}
 	clientCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		conn:     conn,
-		identity: id,
-		peerKey:  append(ed25519.PublicKey(nil), peerKey...),
-		ctx:      clientCtx,
-		cancel:   cancel,
-		incoming: make(chan incomingSession, 1),
+		conn:         conn,
+		identity:     id,
+		allowedPeers: allowed,
+		ctx:          clientCtx,
+		cancel:       cancel,
+		sessions:     make(map[[SessionIDSize]byte]*Session),
+		pending:      make(map[[SessionIDSize]byte]ed25519.PublicKey),
+		incoming:     make(chan incomingSession, 64),
 	}
 	go c.controlLoop()
 	return c, nil
@@ -104,26 +133,35 @@ func (c *Client) Register(ctx context.Context) (string, error) {
 	return resp.PublicKey, nil
 }
 
-// OpenSession opens a relay session to the configured peer. The caller is the
-// E2E initiator.
+// OpenSession opens a relay session to one authorized peer. The caller is the
+// E2E initiator. Multiple sessions may be opened concurrently.
 func (c *Client) OpenSession(ctx context.Context, peerKey ed25519.PublicKey) (*Session, error) {
 	if c == nil {
 		return nil, errors.New("relay client is nil")
 	}
-	if !bytes.Equal(peerKey, c.peerKey) {
-		return nil, errors.New("relay session peer does not match the authorized --peer-key")
+	if !c.allowsPeer(peerKey) {
+		return nil, errors.New("relay session peer is not authorized")
 	}
 	var sessionID [SessionIDSize]byte
 	if _, err := rand.Read(sessionID[:]); err != nil {
 		return nil, fmt.Errorf("generate relay session ID: %w", err)
 	}
 	c.mu.Lock()
-	if c.active != nil || c.pending {
-		c.mu.Unlock()
-		return nil, errors.New("relay client already has an active or pending session")
+	if c.sessions == nil {
+		c.sessions = make(map[[SessionIDSize]byte]*Session)
 	}
-	c.pending = true
-	c.pendingID = sessionID
+	if c.pending == nil {
+		c.pending = make(map[[SessionIDSize]byte]ed25519.PublicKey)
+	}
+	if _, exists := c.sessions[sessionID]; exists {
+		c.mu.Unlock()
+		return nil, errors.New("relay session ID collision")
+	}
+	if _, exists := c.pending[sessionID]; exists {
+		c.mu.Unlock()
+		return nil, errors.New("relay session ID collision")
+	}
+	c.pending[sessionID] = append(ed25519.PublicKey(nil), peerKey...)
 	c.mu.Unlock()
 
 	openCtx, cancelOpen := context.WithTimeout(ctx, defaultSessionOpenTimeout)
@@ -135,47 +173,47 @@ func (c *Client) OpenSession(ctx context.Context, peerKey ed25519.PublicKey) (*S
 		SessionID: SessionIDString(sessionID),
 	}, defaultSessionOpenTimeout)
 	if err != nil {
-		c.clearPending()
+		c.removePending(sessionID)
 		return nil, err
 	}
 	if resp.Type != TypeSessionOpened || resp.SessionID != SessionIDString(sessionID) || resp.PeerKey != hex.EncodeToString(peerKey) {
-		c.clearPending()
+		c.removePending(sessionID)
 		return nil, errors.New("relay session open response mismatch")
 	}
 	stream, err := c.conn.OpenStreamSync(openCtx)
 	if err != nil {
-		c.clearPending()
+		c.removePending(sessionID)
 		return nil, fmt.Errorf("open relay data stream: %w", err)
 	}
 	if err := WriteDataStreamHeader(stream, sessionID); err != nil {
 		_ = stream.Close()
-		c.clearPending()
+		c.removePending(sessionID)
 		return nil, fmt.Errorf("write relay data stream header: %w", err)
 	}
 	e2eSession, err := e2e.NewInitiator(c.identity, peerKey, sessionID)
 	if err != nil {
 		_ = stream.Close()
-		c.clearPending()
+		c.removePending(sessionID)
 		return nil, err
 	}
 	sess := &Session{
 		client:    c,
 		id:        sessionID,
+		peerKey:   append(ed25519.PublicKey(nil), peerKey...),
 		stream:    stream,
 		initiator: true,
 		e2e:       e2eSession,
 		done:      make(chan struct{}),
 	}
 	c.mu.Lock()
-	c.active = sess
-	c.pending = false
-	c.pendingID = [SessionIDSize]byte{}
+	delete(c.pending, sessionID)
+	c.sessions[sessionID] = sess
 	c.mu.Unlock()
 	return sess, nil
 }
 
-// AcceptSession waits for an incoming relay session request from the
-// configured peer, accepts it, and returns the responder-side session.
+// AcceptSession waits for an incoming relay session request from any
+// authorized peer, accepts it, and returns the responder-side session.
 func (c *Client) AcceptSession(ctx context.Context) (*Session, error) {
 	if c == nil {
 		return nil, errors.New("relay client is nil")
@@ -189,32 +227,35 @@ func (c *Client) AcceptSession(ctx context.Context) (*Session, error) {
 		defer cancelOpen()
 		stream, err := c.conn.OpenStreamSync(openCtx)
 		if err != nil {
-			c.clearPending()
+			c.removePending(event.id)
 			return nil, fmt.Errorf("open relay data stream: %w", err)
 		}
 		if err := WriteDataStreamHeader(stream, event.id); err != nil {
 			_ = stream.Close()
-			c.clearPending()
+			c.removePending(event.id)
 			return nil, fmt.Errorf("write relay data stream header: %w", err)
 		}
-		e2eSession, err := e2e.NewResponder(c.identity, c.peerKey, event.id)
+		e2eSession, err := e2e.NewResponder(c.identity, event.peerKey, event.id)
 		if err != nil {
 			_ = stream.Close()
-			c.clearPending()
+			c.removePending(event.id)
 			return nil, err
 		}
 		sess := &Session{
 			client:    c,
 			id:        event.id,
+			peerKey:   append(ed25519.PublicKey(nil), event.peerKey...),
 			stream:    stream,
 			initiator: false,
 			e2e:       e2eSession,
 			done:      make(chan struct{}),
 		}
 		c.mu.Lock()
-		c.active = sess
-		c.pending = false
-		c.pendingID = [SessionIDSize]byte{}
+		if c.sessions == nil {
+			c.sessions = make(map[[SessionIDSize]byte]*Session)
+		}
+		delete(c.pending, event.id)
+		c.sessions[event.id] = sess
 		c.mu.Unlock()
 		return sess, nil
 	case <-ctx.Done():
@@ -224,7 +265,7 @@ func (c *Client) AcceptSession(ctx context.Context) (*Session, error) {
 	}
 }
 
-// Close closes the relay connection and any active session.
+// Close closes the relay connection and all active sessions.
 func (c *Client) Close() error {
 	if c == nil {
 		return nil
@@ -232,10 +273,14 @@ func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.cancel()
 		c.mu.Lock()
-		active := c.active
+		sessions := make([]*Session, 0, len(c.sessions))
+		for _, sess := range c.sessions {
+			sessions = append(sessions, sess)
+		}
+		c.pending = make(map[[SessionIDSize]byte]ed25519.PublicKey)
 		c.mu.Unlock()
-		if active != nil {
-			active.CloseWithError(errors.New("relay client closed"))
+		for _, sess := range sessions {
+			sess.CloseWithError(errors.New("relay client closed"))
 		}
 		if c.conn != nil {
 			c.closeErr = c.conn.CloseWithError(0, "closed")
@@ -250,6 +295,14 @@ func (c *Client) RemoteAddr() string {
 		return ""
 	}
 	return c.conn.RemoteAddr().String()
+}
+
+// Done reports when the client connection/control loop has closed.
+func (c *Client) Done() <-chan struct{} {
+	if c == nil || c.ctx == nil {
+		return nil
+	}
+	return c.ctx.Done()
 }
 
 func (c *Client) doControl(ctx context.Context, msg ControlMessage) (ControlMessage, error) {
@@ -292,20 +345,16 @@ func (c *Client) doControlWithTimeout(ctx context.Context, msg ControlMessage, t
 func (c *Client) controlLoop() {
 	defer func() {
 		c.mu.Lock()
-		active := c.active
-		pending := c.pending
-		c.pending = false
-		c.pendingID = [SessionIDSize]byte{}
+		sessions := make([]*Session, 0, len(c.sessions))
+		for _, sess := range c.sessions {
+			sessions = append(sessions, sess)
+		}
+		c.pending = make(map[[SessionIDSize]byte]ed25519.PublicKey)
 		c.mu.Unlock()
-		if active != nil {
-			active.CloseWithError(errors.New("relay connection closed"))
+		for _, sess := range sessions {
+			sess.CloseWithError(errors.New("relay connection closed"))
 		}
-		if pending {
-			select {
-			case c.incoming <- incomingSession{err: errors.New("relay connection closed")}:
-			default:
-			}
-		}
+		c.cancel()
 	}()
 	for {
 		stream, err := c.conn.AcceptStream(c.ctx)
@@ -347,18 +396,28 @@ func (c *Client) handleSessionRequest(stream *quic.Stream, msg ControlMessage) {
 		c.rejectSession(stream, msg.SessionID, ErrorInvalidPublicKey, err.Error())
 		return
 	}
-	if !bytes.Equal(peerPub, c.peerKey) {
-		c.rejectSession(stream, msg.SessionID, ErrorSessionRejected, "initiator is not the authorized peer")
+	if !c.allowsPeer(peerPub) {
+		c.rejectSession(stream, msg.SessionID, ErrorSessionRejected, "initiator is not an authorized peer")
 		return
 	}
 	c.mu.Lock()
-	if c.active != nil || c.pending {
+	if c.sessions == nil {
+		c.sessions = make(map[[SessionIDSize]byte]*Session)
+	}
+	if c.pending == nil {
+		c.pending = make(map[[SessionIDSize]byte]ed25519.PublicKey)
+	}
+	if _, exists := c.sessions[sessionID]; exists {
 		c.mu.Unlock()
-		c.rejectSession(stream, msg.SessionID, ErrorSessionRejected, "relay client already has an active or pending session")
+		c.rejectSession(stream, msg.SessionID, ErrorSessionExists, "relay session ID already exists")
 		return
 	}
-	c.pending = true
-	c.pendingID = sessionID
+	if _, exists := c.pending[sessionID]; exists {
+		c.mu.Unlock()
+		c.rejectSession(stream, msg.SessionID, ErrorSessionExists, "relay session ID already exists")
+		return
+	}
+	c.pending[sessionID] = append(ed25519.PublicKey(nil), peerPub...)
 	c.mu.Unlock()
 	if err := WriteControl(stream, ControlMessage{
 		Version:       Version,
@@ -367,13 +426,13 @@ func (c *Client) handleSessionRequest(stream *quic.Stream, msg ControlMessage) {
 		OK:            true,
 		SessionID:     SessionIDString(sessionID),
 	}); err != nil {
-		c.clearPending()
+		c.removePending(sessionID)
 		return
 	}
 	select {
-	case c.incoming <- incomingSession{id: sessionID}:
+	case c.incoming <- incomingSession{id: sessionID, peerKey: append(ed25519.PublicKey(nil), peerPub...)}:
 	default:
-		c.clearPending()
+		c.removePending(sessionID)
 	}
 }
 
@@ -384,17 +443,15 @@ func (c *Client) handleSessionClosed(msg ControlMessage) {
 	}
 	relayErr := &Error{Code: msg.ErrorCode, Message: msg.Error}
 	c.mu.Lock()
-	active := c.active
-	pending := c.pending
-	pendingID := c.pendingID
-	if active != nil && active.id == sessionID {
+	sess, hasSession := c.sessions[sessionID]
+	_, hasPending := c.pending[sessionID]
+	if hasSession {
 		c.mu.Unlock()
-		active.CloseWithError(relayErr)
+		sess.CloseWithError(relayErr)
 		return
 	}
-	if pending && pendingID == sessionID {
-		c.pending = false
-		c.pendingID = [SessionIDSize]byte{}
+	if hasPending {
+		delete(c.pending, sessionID)
 		c.mu.Unlock()
 		select {
 		case c.incoming <- incomingSession{err: relayErr}:
@@ -417,17 +474,24 @@ func (c *Client) rejectSession(stream *quic.Stream, sessionID, code, message str
 	})
 }
 
-func (c *Client) clearPending() {
+func (c *Client) allowsPeer(peerKey ed25519.PublicKey) bool {
+	if c == nil || len(peerKey) != ed25519.PublicKeySize {
+		return false
+	}
+	_, ok := c.allowedPeers[hex.EncodeToString(peerKey)]
+	return ok
+}
+
+func (c *Client) removePending(sessionID [SessionIDSize]byte) {
 	c.mu.Lock()
-	c.pending = false
-	c.pendingID = [SessionIDSize]byte{}
+	delete(c.pending, sessionID)
 	c.mu.Unlock()
 }
 
-func (c *Client) clearActive(sess *Session) {
+func (c *Client) removeSession(sess *Session) {
 	c.mu.Lock()
-	if c.active == sess {
-		c.active = nil
+	if c.sessions[sess.id] == sess {
+		delete(c.sessions, sess.id)
 	}
 	c.mu.Unlock()
 }
@@ -436,6 +500,7 @@ func (c *Client) clearActive(sess *Session) {
 type Session struct {
 	client    *Client
 	id        [SessionIDSize]byte
+	peerKey   ed25519.PublicKey
 	stream    *quic.Stream
 	initiator bool
 	e2e       *e2e.Session
@@ -536,6 +601,16 @@ func (s *Session) SendPacket(packet []byte) error {
 	}
 	if len(packet) > e2e.MaxPlaintext {
 		return fmt.Errorf("relay: packet %d bytes exceeds E2E maximum %d", len(packet), e2e.MaxPlaintext)
+	}
+	if s.client != nil && s.client.ctx != nil && s.client.ctx.Err() != nil {
+		s.CloseWithError(s.client.ctx.Err())
+		return fmt.Errorf("relay: client closed: %w", s.client.ctx.Err())
+	}
+	if s.client != nil && s.client.conn != nil {
+		if err := s.client.conn.Context().Err(); err != nil {
+			s.CloseWithError(err)
+			return fmt.Errorf("relay: connection closed: %w", err)
+		}
 	}
 	if !s.e2e.Ready() {
 		err := errors.New("relay: E2E session is not ready")
@@ -650,7 +725,7 @@ func (s *Session) CloseWithError(err error) {
 		s.errMu.Unlock()
 		close(s.done)
 		closeStream(s.stream)
-		s.client.clearActive(s)
+		s.client.removeSession(s)
 	})
 }
 
@@ -680,12 +755,12 @@ func (s *Session) ID() string {
 	return SessionIDString(s.id)
 }
 
-// PeerKey returns the authorized peer public key.
+// PeerKey returns the peer public key for this session.
 func (s *Session) PeerKey() ed25519.PublicKey {
 	if s == nil {
 		return nil
 	}
-	return append(ed25519.PublicKey(nil), s.client.peerKey...)
+	return append(ed25519.PublicKey(nil), s.peerKey...)
 }
 
 // Initiator reports whether this side opened the relay session.

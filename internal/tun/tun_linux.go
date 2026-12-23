@@ -4,11 +4,13 @@ package tun
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -17,11 +19,15 @@ import (
 const defaultMTU = 1200
 
 type linuxDevice struct {
-	file    *os.File
-	name    string
-	mtu     int
-	peerIP  string
-	routeOK bool
+	fd     int
+	name   string
+	mtu    int
+	routes []string
+
+	mu        sync.RWMutex
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Open creates a new Linux TUN interface with IFF_TUN|IFF_NO_PI, configures
@@ -36,7 +42,11 @@ func Open(cfg Config) (Device, error) {
 	if cfg.MTU <= 0 {
 		cfg.MTU = defaultMTU
 	}
-	if cfg.LocalIP == "" || cfg.PeerIP == "" {
+	peerIPs, err := peerIPStrings(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LocalIP == "" {
 		return nil, fmt.Errorf("local IP and peer IP are required")
 	}
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
@@ -52,11 +62,14 @@ func Open(cfg Config) (Device, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("TUNSETIFF %s: %w", cfg.Name, errno)
 	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("set TUN nonblocking: %w", err)
+	}
 	d := &linuxDevice{
-		file:   os.NewFile(uintptr(fd), "/dev/net/tun"),
-		name:   cfg.Name,
-		mtu:    cfg.MTU,
-		peerIP: cfg.PeerIP,
+		fd:   fd,
+		name: cfg.Name,
+		mtu:  cfg.MTU,
 	}
 	cleanup := func(err error) (Device, error) {
 		_ = d.Close()
@@ -71,10 +84,13 @@ func Open(cfg Config) (Device, error) {
 	if err := runIP("link", "set", "dev", cfg.Name, "up"); err != nil {
 		return cleanup(err)
 	}
-	if err := runIP("route", "replace", cfg.PeerIP+"/32", "dev", cfg.Name); err != nil {
-		return cleanup(err)
+	for _, peerIP := range peerIPs {
+		route := peerIP + "/32"
+		if err := runIP("route", "replace", route, "dev", cfg.Name); err != nil {
+			return cleanup(err)
+		}
+		d.routes = append(d.routes, route)
 	}
-	d.routeOK = true
 	return d, nil
 }
 
@@ -82,27 +98,109 @@ func (d *linuxDevice) Name() string { return d.name }
 func (d *linuxDevice) MTU() int     { return d.mtu }
 
 func (d *linuxDevice) ReadPacket(buf []byte) (int, error) {
-	return d.file.Read(buf)
+	for {
+		d.mu.RLock()
+		if d.closed {
+			d.mu.RUnlock()
+			return 0, os.ErrClosed
+		}
+		n, err := unix.Read(d.fd, buf)
+		if err == nil {
+			d.mu.RUnlock()
+			return n, nil
+		}
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+			fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
+			_, pollErr := unix.Poll(fds, 100)
+			d.mu.RUnlock()
+			if pollErr == nil {
+				continue
+			}
+			if errors.Is(pollErr, unix.EINTR) {
+				continue
+			}
+			d.mu.RLock()
+			closed := d.closed
+			d.mu.RUnlock()
+			if closed {
+				return 0, os.ErrClosed
+			}
+			return 0, pollErr
+		}
+		d.mu.RUnlock()
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		d.mu.RLock()
+		closed := d.closed
+		d.mu.RUnlock()
+		if closed {
+			return 0, os.ErrClosed
+		}
+		return 0, err
+	}
 }
 
 func (d *linuxDevice) WritePacket(packet []byte) (int, error) {
-	return d.file.Write(packet)
+	for {
+		d.mu.RLock()
+		if d.closed {
+			d.mu.RUnlock()
+			return 0, os.ErrClosed
+		}
+		n, err := unix.Write(d.fd, packet)
+		if err == nil {
+			d.mu.RUnlock()
+			return n, nil
+		}
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+			fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLOUT}}
+			_, pollErr := unix.Poll(fds, 100)
+			d.mu.RUnlock()
+			if pollErr == nil {
+				continue
+			}
+			if errors.Is(pollErr, unix.EINTR) {
+				continue
+			}
+			d.mu.RLock()
+			closed := d.closed
+			d.mu.RUnlock()
+			if closed {
+				return 0, os.ErrClosed
+			}
+			return 0, pollErr
+		}
+		d.mu.RUnlock()
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		d.mu.RLock()
+		closed := d.closed
+		d.mu.RUnlock()
+		if closed {
+			return 0, os.ErrClosed
+		}
+		return 0, err
+	}
 }
 
 func (d *linuxDevice) Close() error {
 	if d == nil {
 		return nil
 	}
-	if d.routeOK {
-		_ = runIP("route", "del", d.peerIP+"/32", "dev", d.name)
-		d.routeOK = false
-	}
-	if d.file != nil {
-		err := d.file.Close()
-		d.file = nil
-		return err
-	}
-	return nil
+	d.closeOnce.Do(func() {
+		d.mu.Lock()
+		d.closed = true
+		err := unix.Close(d.fd)
+		d.mu.Unlock()
+		d.closeErr = err
+		for _, route := range d.routes {
+			_ = runIP("route", "del", route, "dev", d.name)
+		}
+		d.routes = nil
+	})
+	return d.closeErr
 }
 
 func runIP(args ...string) error {

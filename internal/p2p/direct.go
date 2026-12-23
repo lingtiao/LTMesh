@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -190,6 +191,138 @@ func selectInitiator(local, peer ed25519.PublicKey) (bool, error) {
 		return false, errors.New("local and peer public keys are identical")
 	}
 	return bytes.Compare(local, peer) < 0, nil
+}
+
+// PeerDirectOptions configures one peer's direct attempt on a shared socket
+// and shared multi-peer listener.
+type PeerDirectOptions struct {
+	DirectOptions
+	// Inbound receives authenticated links from the shared listener. It is
+	// required when the local node is the deterministic responder.
+	Inbound <-chan *tunnel.Link
+	// ProbeEvents receives probe source addresses for this peer only.
+	ProbeEvents <-chan *net.UDPAddr
+}
+
+// PeerDirect performs hole punching for one peer on a shared UDP socket and
+// shared multi-peer listener. It never creates a listener of its own: the node
+// owns one listener and dispatches accepted links by authenticated peer key.
+// The caller owns the socket and must keep it open for the lifetime of the
+// returned link.
+func PeerDirect(ctx context.Context, socket *Socket, id *identity.Identity, peerKey ed25519.PublicKey, candidates []Candidate, opts PeerDirectOptions) (*tunnel.Link, error) {
+	if socket == nil || socket.transport == nil {
+		return nil, errors.New("shared UDP socket is required")
+	}
+	if id == nil || len(id.Public) != ed25519.PublicKeySize {
+		return nil, errors.New("valid identity is required")
+	}
+	if len(peerKey) != ed25519.PublicKeySize {
+		return nil, errors.New("peer public key is required")
+	}
+	if !bytes.Equal(id.Public, socket.localKey) {
+		return nil, errors.New("socket identity does not match direct connection")
+	}
+	if !socket.AllowsPeer(peerKey) {
+		return nil, errors.New("peer public key is not allowed by the shared socket")
+	}
+	initiator, err := selectInitiator(id.Public, peerKey)
+	if err != nil {
+		return nil, err
+	}
+	if initiator && len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: no peer candidates", ErrDirectConnectionFailed)
+	}
+	if !initiator && opts.Inbound == nil {
+		return nil, errors.New("responder requires an inbound link channel")
+	}
+	opts.applyDefaults()
+	ctx, cancel := context.WithTimeout(ctx, opts.PunchTimeout)
+	defer cancel()
+
+	tracker := newCandidateTracker(candidates)
+	probeCtx, cancelProbes := context.WithCancel(ctx)
+	defer cancelProbes()
+	if len(candidates) > 0 {
+		go sendProbesForPeer(probeCtx, socket, peerKey, tracker, opts.DirectOptions)
+	}
+	if opts.ProbeEvents != nil {
+		go collectPeerProbeEvents(probeCtx, opts.ProbeEvents, tracker, opts.DirectOptions)
+	}
+
+	logf(opts.DirectOptions, "hole punching: local_initiator=%v peer=%s candidates=%s", initiator, hex.EncodeToString(peerKey), formatCandidates(candidates))
+
+	if initiator {
+		if opts.PunchDelay > 0 {
+			if err := sleepContext(ctx, opts.PunchDelay); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrDirectConnectionFailed, err)
+			}
+		}
+		link, err := dialCandidates(ctx, socket, id, peerKey, tracker, opts.DirectOptions)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrDirectConnectionFailed, err)
+		}
+		logf(opts.DirectOptions, "direct: connected remote=%s", link.RemoteAddr())
+		return link, nil
+	}
+
+	expectedRemote := hex.EncodeToString(peerKey)
+	for {
+		select {
+		case link, ok := <-opts.Inbound:
+			if !ok {
+				return nil, fmt.Errorf("%w: inbound link channel closed", ErrDirectConnectionFailed)
+			}
+			if link == nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				_ = link.Close()
+				return nil, fmt.Errorf("%w: %v", ErrDirectConnectionFailed, ctx.Err())
+			}
+			if link.RemoteKey() != expectedRemote {
+				_ = link.Close()
+				continue
+			}
+			logf(opts.DirectOptions, "direct: accepted remote=%s", link.RemoteAddr())
+			return link, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: %v", ErrDirectConnectionFailed, ctx.Err())
+		}
+	}
+}
+
+func sendProbesForPeer(ctx context.Context, socket *Socket, peerKey ed25519.PublicKey, tracker *candidateTracker, opts DirectOptions) {
+	ticker := time.NewTicker(opts.ProbeInterval)
+	defer ticker.Stop()
+	for {
+		for _, candidate := range tracker.Snapshot() {
+			_ = socket.SendProbeTo(peerKey, candidate.Addr)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func collectPeerProbeEvents(ctx context.Context, events <-chan *net.UDPAddr, tracker *candidateTracker, opts DirectOptions) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case addr, ok := <-events:
+			if !ok {
+				return
+			}
+			if addr == nil {
+				continue
+			}
+			if tracker.AddReflexive(addr) {
+				logf(opts, "hole punching: peer probe from %s", addr)
+			}
+		}
+	}
 }
 
 // Direct performs authenticated hole punching and establishes one QUIC/TLS

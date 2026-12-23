@@ -1,7 +1,9 @@
 package p2p
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -18,7 +20,16 @@ import (
 type SocketConfig struct {
 	LocalAddr string
 	Identity  *identity.Identity
-	PeerKey   ed25519.PublicKey
+	// PeerKey is the legacy single-peer allowed key. PeerKeys adds the
+	// multi-peer allow-list. At least one key must be configured.
+	PeerKey  ed25519.PublicKey
+	PeerKeys []ed25519.PublicKey
+}
+
+// ProbeEvent is one authenticated probe observed from an allowed peer.
+type ProbeEvent struct {
+	PeerKey ed25519.PublicKey
+	Addr    *net.UDPAddr
 }
 
 // Socket owns one UDP socket, a demultiplexing net.PacketConn, and the
@@ -33,9 +44,12 @@ type Socket struct {
 	peerKey  ed25519.PublicKey
 	localKey ed25519.PublicKey
 
-	probeCh     chan probeDatagram
-	probeEvents chan *net.UDPAddr
-	done        chan struct{}
+	allowedKeys    []ed25519.PublicKey
+	peerKeys       map[string]struct{}
+	probeCh        chan probeDatagram
+	probeEvents    chan *net.UDPAddr
+	peerProbeEvent chan ProbeEvent
+	done           chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -51,8 +65,36 @@ func OpenSocket(cfg SocketConfig) (*Socket, error) {
 	if cfg.Identity == nil || len(cfg.Identity.Public) != ed25519.PublicKeySize {
 		return nil, errors.New("valid identity is required")
 	}
-	if len(cfg.PeerKey) != ed25519.PublicKeySize {
+	allowedKeys := make([]ed25519.PublicKey, 0, len(cfg.PeerKeys)+1)
+	peerKeys := make(map[string]struct{}, len(cfg.PeerKeys)+1)
+	addKey := func(key ed25519.PublicKey) error {
+		if len(key) != ed25519.PublicKeySize {
+			return errors.New("peer public key is required")
+		}
+		hexKey := hex.EncodeToString(key)
+		if _, exists := peerKeys[hexKey]; exists {
+			return nil
+		}
+		peerKeys[hexKey] = struct{}{}
+		allowedKeys = append(allowedKeys, append(ed25519.PublicKey(nil), key...))
+		return nil
+	}
+	if len(cfg.PeerKey) > 0 {
+		if err := addKey(cfg.PeerKey); err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range cfg.PeerKeys {
+		if err := addKey(key); err != nil {
+			return nil, err
+		}
+	}
+	if len(allowedKeys) == 0 {
 		return nil, errors.New("peer public key is required")
+	}
+	var legacyPeerKey ed25519.PublicKey
+	if len(allowedKeys) == 1 {
+		legacyPeerKey = append(ed25519.PublicKey(nil), allowedKeys[0]...)
 	}
 	if cfg.LocalAddr == "" {
 		cfg.LocalAddr = "0.0.0.0:0"
@@ -75,15 +117,18 @@ func OpenSocket(cfg SocketConfig) (*Socket, error) {
 	probeCh := make(chan probeDatagram, 64)
 	demux := &demuxPacketConn{conn: udpConn, probeCh: probeCh}
 	s := &Socket{
-		udp:         udpConn,
-		demux:       demux,
-		transport:   &quic.Transport{Conn: demux},
-		id:          cfg.Identity,
-		peerKey:     append(ed25519.PublicKey(nil), cfg.PeerKey...),
-		localKey:    append(ed25519.PublicKey(nil), cfg.Identity.Public...),
-		probeCh:     probeCh,
-		probeEvents: make(chan *net.UDPAddr, 32),
-		done:        make(chan struct{}),
+		udp:            udpConn,
+		demux:          demux,
+		transport:      &quic.Transport{Conn: demux},
+		id:             cfg.Identity,
+		peerKey:        legacyPeerKey,
+		localKey:       append(ed25519.PublicKey(nil), cfg.Identity.Public...),
+		allowedKeys:    allowedKeys,
+		peerKeys:       peerKeys,
+		probeCh:        probeCh,
+		probeEvents:    make(chan *net.UDPAddr, 32),
+		peerProbeEvent: make(chan ProbeEvent, 128),
+		done:           make(chan struct{}),
 	}
 	go s.probeLoop()
 	return s, nil
@@ -108,7 +153,8 @@ func (s *Socket) LocalAddr() *net.UDPAddr {
 }
 
 // ProbeEvents reports authenticated probe source addresses observed from the
-// configured peer. The channel is buffered and drops events when full.
+// single configured peer. It is the legacy single-peer API. Multi-peer callers
+// should use PeerProbeEvents.
 func (s *Socket) ProbeEvents() <-chan *net.UDPAddr {
 	if s == nil {
 		return nil
@@ -116,15 +162,49 @@ func (s *Socket) ProbeEvents() <-chan *net.UDPAddr {
 	return s.probeEvents
 }
 
-// SendProbe sends one authenticated hole-punch request to addr.
+// PeerProbeEvents reports authenticated probes from any allowed peer, with
+// the sender public key included.
+func (s *Socket) PeerProbeEvents() <-chan ProbeEvent {
+	if s == nil {
+		return nil
+	}
+	return s.peerProbeEvent
+}
+
+// AllowsPeer reports whether peerKey is in the configured allow-list.
+func (s *Socket) AllowsPeer(peerKey ed25519.PublicKey) bool {
+	if s == nil || len(peerKey) != ed25519.PublicKeySize {
+		return false
+	}
+	_, ok := s.peerKeys[hex.EncodeToString(peerKey)]
+	return ok
+}
+
+// SendProbe sends one authenticated hole-punch request to addr for the legacy
+// single-peer socket configuration.
 func (s *Socket) SendProbe(addr *net.UDPAddr) error {
 	if s == nil || s.transport == nil {
 		return errors.New("UDP socket is closed")
 	}
+	if len(s.peerKey) != ed25519.PublicKeySize {
+		return errors.New("socket has multiple peers; use SendProbeTo")
+	}
+	return s.SendProbeTo(s.peerKey, addr)
+}
+
+// SendProbeTo sends one authenticated hole-punch request to addr on behalf of
+// the local identity and addressed to the selected allowed peer.
+func (s *Socket) SendProbeTo(peerKey ed25519.PublicKey, addr *net.UDPAddr) error {
+	if s == nil || s.transport == nil {
+		return errors.New("UDP socket is closed")
+	}
+	if !s.AllowsPeer(peerKey) {
+		return errors.New("probe peer is not allowed")
+	}
 	if addr == nil {
 		return errors.New("probe destination is required")
 	}
-	packet, err := encodeProbe(s.id, s.peerKey, probeTypeRequest, time.Now())
+	packet, err := encodeProbe(s.id, peerKey, probeTypeRequest, time.Now())
 	if err != nil {
 		return err
 	}
@@ -165,7 +245,7 @@ func (s *Socket) probeLoop() {
 }
 
 func (s *Socket) handleProbe(datagram probeDatagram) {
-	p, err := decodeProbe(datagram.data, s.localKey, s.peerKey, time.Now())
+	p, err := decodeProbeAllowed(datagram.data, s.localKey, s.allowedKeys, time.Now())
 	if err != nil {
 		return
 	}
@@ -174,14 +254,25 @@ func (s *Socket) handleProbe(datagram probeDatagram) {
 		return
 	}
 	if p.Type == probeTypeRequest {
-		response, err := encodeProbe(s.id, s.peerKey, probeTypeResponse, time.Now())
+		response, err := encodeProbe(s.id, p.Sender, probeTypeResponse, time.Now())
 		if err == nil {
 			_, _ = s.transport.WriteTo(response, addr)
 		}
 	}
+	event := ProbeEvent{
+		PeerKey: append(ed25519.PublicKey(nil), p.Sender...),
+		Addr:    copyUDPAddr(addr),
+	}
 	select {
-	case s.probeEvents <- copyUDPAddr(addr):
+	case s.peerProbeEvent <- event:
 	default:
+	}
+	// Preserve the legacy single-peer address channel for P2A callers.
+	if len(s.peerKey) == ed25519.PublicKeySize && bytes.Equal(p.Sender, s.peerKey) {
+		select {
+		case s.probeEvents <- copyUDPAddr(addr):
+		default:
+		}
 	}
 }
 

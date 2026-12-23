@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"ltmesh/internal/config"
 	"ltmesh/internal/identity"
+	"ltmesh/internal/mesh"
 	"ltmesh/internal/p2p"
 	"ltmesh/internal/relay"
 	"ltmesh/internal/rendezvous"
@@ -63,6 +65,7 @@ func main() {
 func run() (retErr error) {
 	var (
 		identityPath = flag.String("identity", "identity.json", "device identity file (created if missing)")
+		configPath   = flag.String("config", "", "multi-peer JSON configuration file; mutually exclusive with single-peer flags")
 		name         = flag.String("name", hostname(), "node display name")
 		listenAddr   = flag.String("listen", "0.0.0.0:7777", "QUIC listen address for manual server mode")
 		connectAddr  = flag.String("connect", "", "remote QUIC address; non-empty enables manual client mode")
@@ -99,6 +102,24 @@ func run() (retErr error) {
 
 	setFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	if *configPath != "" {
+		for _, name := range []string{
+			"name", "listen", "connect", "peer-key", "tun", "local-ip", "peer-ip", "mtu",
+			"rendezvous", "server-key", "udp-listen", "direct", "rendezvous-wait", "punch-timeout",
+			"relay", "relay-key", "force-relay", "relay-wait",
+		} {
+			if setFlags[name] {
+				return fmt.Errorf("--config cannot be combined with --%s", name)
+			}
+		}
+		cfg, err := config.Load(*configPath, id.Public)
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return mesh.Run(ctx, cfg, id, *wintunDLL)
+	}
 	rendezvousMode := *rendezvousAddr != ""
 	relayMode := *relayAddr != ""
 	forceRelayMode := *forceRelay

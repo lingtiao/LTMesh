@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -349,6 +350,205 @@ func TestRelaySessionClosesOnE2EFailure(t *testing.T) {
 	}
 }
 
+func TestMultiSessionOneRelayConnection(t *testing.T) {
+	srv := newTestServer(t, Config{})
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	idC := mustIdentity(t)
+	ctx := testContext(t)
+
+	transportA := newTestTransport(t)
+	addr, err := net.ResolveUDPAddr("udp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientA, err := DialWithPeers(ctx, transportA, addr, idA, srv.cfg.Identity.Public, []ed25519.PublicKey{idB.Public, idC.Public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clientA.Close() })
+	clientB, _ := newTestClient(t, srv, idB, idA.Public)
+	clientC, _ := newTestClient(t, srv, idC, idA.Public)
+	for _, client := range []*Client{clientA, clientB, clientC} {
+		if _, err := client.Register(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count := serverRegistrationCount(srv); count != 3 {
+		t.Fatalf("registrations = %d, want 3", count)
+	}
+
+	aSessB, bSess := openPair(t, ctx, clientA, clientB)
+	aSessC, cSess := openPair(t, ctx, clientA, clientC)
+	if !bytes.Equal(aSessB.PeerKey(), idB.Public) || !bytes.Equal(aSessC.PeerKey(), idC.Public) {
+		t.Fatal("session peer key mapping is wrong")
+	}
+	if count := serverRegistrationCount(srv); count != 3 {
+		t.Fatalf("registrations after sessions = %d, want 3", count)
+	}
+
+	if err := aSessB.SendPacket([]byte("to-b")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bSess.ReceivePacket(ctx); err != nil || string(got) != "to-b" {
+		t.Fatalf("B receive = %q, %v", got, err)
+	}
+	if err := aSessC.SendPacket([]byte("to-c")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cSess.ReceivePacket(ctx); err != nil || string(got) != "to-c" {
+		t.Fatalf("C receive = %q, %v", got, err)
+	}
+	if err := bSess.SendPacket([]byte("from-b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cSess.SendPacket([]byte("from-c")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := aSessB.ReceivePacket(ctx); err != nil || string(got) != "from-b" {
+		t.Fatalf("A receive from B = %q, %v", got, err)
+	}
+	if got, err := aSessC.ReceivePacket(ctx); err != nil || string(got) != "from-c" {
+		t.Fatalf("A receive from C = %q, %v", got, err)
+	}
+
+	// Closing one session must not affect the other.
+	if err := aSessB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bSess.ReceivePacket(ctx); err == nil {
+		t.Fatal("B did not observe session closure")
+	}
+	if err := aSessC.SendPacket([]byte("c-still")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cSess.ReceivePacket(ctx); err != nil || string(got) != "c-still" {
+		t.Fatalf("C receive after B close = %q, %v", got, err)
+	}
+	if err := cSess.SendPacket([]byte("a-still")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := aSessC.ReceivePacket(ctx); err != nil || string(got) != "a-still" {
+		t.Fatalf("A receive after B close = %q, %v", got, err)
+	}
+	waitFor(t, 2*time.Second, func() bool { return serverSessionCount(srv) == 1 })
+}
+
+func TestConcurrentMultiSessionOpen(t *testing.T) {
+	srv := newTestServer(t, Config{})
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	idC := mustIdentity(t)
+	ctx := testContext(t)
+	transportA := newTestTransport(t)
+	addr, err := net.ResolveUDPAddr("udp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientA, err := DialWithPeers(ctx, transportA, addr, idA, srv.cfg.Identity.Public, []ed25519.PublicKey{idB.Public, idC.Public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clientA.Close() })
+	clientB, _ := newTestClient(t, srv, idB, idA.Public)
+	clientC, _ := newTestClient(t, srv, idC, idA.Public)
+	for _, client := range []*Client{clientA, clientB, clientC} {
+		if _, err := client.Register(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type openResult struct {
+		sess *Session
+		err  error
+	}
+	bCh := make(chan openResult, 1)
+	cCh := make(chan openResult, 1)
+	go func() {
+		sess, err := clientB.AcceptSession(ctx)
+		bCh <- openResult{sess: sess, err: err}
+	}()
+	go func() {
+		sess, err := clientC.AcceptSession(ctx)
+		cCh <- openResult{sess: sess, err: err}
+	}()
+	aBCh := make(chan openResult, 1)
+	aCCh := make(chan openResult, 1)
+	go func() {
+		sess, err := clientA.OpenSession(ctx, idB.Public)
+		aBCh <- openResult{sess: sess, err: err}
+	}()
+	go func() {
+		sess, err := clientA.OpenSession(ctx, idC.Public)
+		aCCh <- openResult{sess: sess, err: err}
+	}()
+	collect := func(ch chan openResult) *Session {
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("session open/accept: %v", res.err)
+			}
+			return res.sess
+		case <-ctx.Done():
+			t.Fatal("session open/accept timed out")
+			return nil
+		}
+	}
+	aSessB := collect(aBCh)
+	aSessC := collect(aCCh)
+	bSess := collect(bCh)
+	cSess := collect(cCh)
+	handshakeErr := make(chan error, 4)
+	for _, sess := range []*Session{aSessB, aSessC, bSess, cSess} {
+		go func(sess *Session) { handshakeErr <- sess.Handshake(ctx) }(sess)
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-handshakeErr; err != nil {
+			t.Fatalf("E2E handshake: %v", err)
+		}
+	}
+	if err := aSessB.SendPacket([]byte("to-b")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bSess.ReceivePacket(ctx); err != nil || string(got) != "to-b" {
+		t.Fatalf("B receive = %q, %v", got, err)
+	}
+	if err := aSessC.SendPacket([]byte("to-c")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cSess.ReceivePacket(ctx); err != nil || string(got) != "to-c" {
+		t.Fatalf("C receive = %q, %v", got, err)
+	}
+}
+
+func TestRelayClientRejectsUnauthorizedPeer(t *testing.T) {
+	srv := newTestServer(t, Config{})
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	idC := mustIdentity(t)
+	ctx := testContext(t)
+	transportA := newTestTransport(t)
+	addr, err := net.ResolveUDPAddr("udp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientA, err := DialWithPeers(ctx, transportA, addr, idA, srv.cfg.Identity.Public, []ed25519.PublicKey{idB.Public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clientA.Close() })
+	clientB, _ := newTestClient(t, srv, idB, idA.Public)
+	clientC, _ := newTestClient(t, srv, idC, idA.Public)
+	for _, client := range []*Client{clientA, clientB, clientC} {
+		if _, err := client.Register(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := clientA.OpenSession(ctx, idC.Public); err == nil {
+		t.Fatal("client opened a relay session to an unauthorized peer")
+	}
+}
+
 func TestWrongServerKeyRejected(t *testing.T) {
 	srv := newTestServer(t, Config{})
 	idA := mustIdentity(t)
@@ -517,6 +717,11 @@ func TestServerClose(t *testing.T) {
 	}
 	if _, err := aSess.ReceivePacket(ctx); err == nil {
 		t.Fatal("session remained usable after relay server close")
+	}
+	select {
+	case <-bSess.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("B session was not closed after relay server close")
 	}
 	if err := bSess.SendPacket([]byte("after close")); err == nil {
 		t.Fatal("send succeeded after relay server close")

@@ -26,6 +26,7 @@ type windowsConfig struct {
 	name    string
 	localIP net.IP
 	peerIP  net.IP
+	peerIPs []net.IP
 	mtu     int
 }
 
@@ -37,11 +38,11 @@ type windowsDevice struct {
 	name    string
 	mtu     int
 	localIP net.IP
-	peerIP  net.IP
+	peerIPs []net.IP
 	luid    uint64
 
 	addressAdded bool
-	routeAdded   bool
+	routesAdded  []net.IP
 
 	driverVersion uint32
 
@@ -76,7 +77,7 @@ func Open(cfg Config) (Device, error) {
 		name:    c.name,
 		mtu:     c.mtu,
 		localIP: c.localIP,
-		peerIP:  c.peerIP,
+		peerIPs: c.peerIPs,
 	}
 	fail := func(err error) (Device, error) {
 		if cleanupErr := d.Close(); cleanupErr != nil {
@@ -98,10 +99,12 @@ func Open(cfg Config) (Device, error) {
 		return fail(err)
 	}
 	d.addressAdded = true
-	if err := addPeerRoute(luid, c.peerIP); err != nil {
-		return fail(err)
+	for _, peerIP := range c.peerIPs {
+		if err := addPeerRoute(luid, peerIP); err != nil {
+			return fail(err)
+		}
+		d.routesAdded = append(d.routesAdded, append(net.IP(nil), peerIP...))
 	}
-	d.routeAdded = true
 
 	session, err := adapter.StartSession(wintun.DefaultSessionCapacity)
 	if err != nil {
@@ -161,13 +164,12 @@ func (d *windowsDevice) Close() error {
 				errs = append(errs, fmt.Errorf("close Wintun session: %w", err))
 			}
 		}
-		if d.routeAdded {
-			if err := deletePeerRoute(d.luid, d.peerIP); err != nil {
+		for _, peerIP := range d.routesAdded {
+			if err := deletePeerRoute(d.luid, peerIP); err != nil {
 				errs = append(errs, err)
-			} else {
-				d.routeAdded = false
 			}
 		}
+		d.routesAdded = nil
 		if d.addressAdded {
 			if err := deleteInterfaceAddress(d.luid, d.localIP); err != nil {
 				errs = append(errs, err)
@@ -214,14 +216,31 @@ func normalizeWindowsConfig(cfg Config) (windowsConfig, error) {
 	if err != nil {
 		return windowsConfig{}, err
 	}
-	peerIP, err := parseVirtualIPv4("--peer-ip", cfg.PeerIP)
+	peerTexts, err := peerIPStrings(cfg)
 	if err != nil {
 		return windowsConfig{}, err
 	}
-	if localIP.Equal(peerIP) {
-		return windowsConfig{}, fmt.Errorf("--local-ip and --peer-ip must be different (both are %s)", localIP)
+	peerIPs := make([]net.IP, 0, len(peerTexts))
+	seen := make(map[string]struct{}, len(peerTexts))
+	for _, peerText := range peerTexts {
+		peerIP, err := parseVirtualIPv4("--peer-ip", peerText)
+		if err != nil {
+			return windowsConfig{}, err
+		}
+		if localIP.Equal(peerIP) {
+			return windowsConfig{}, fmt.Errorf("--local-ip and --peer-ip must be different (both are %s)", localIP)
+		}
+		key := peerIP.String()
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		peerIPs = append(peerIPs, peerIP)
 	}
-	return windowsConfig{name: name, localIP: localIP, peerIP: peerIP, mtu: mtu}, nil
+	if len(peerIPs) == 0 {
+		return windowsConfig{}, errors.New("--peer-ip is required")
+	}
+	return windowsConfig{name: name, localIP: localIP, peerIP: peerIPs[0], peerIPs: peerIPs, mtu: mtu}, nil
 }
 
 func parseVirtualIPv4(field, value string) (net.IP, error) {

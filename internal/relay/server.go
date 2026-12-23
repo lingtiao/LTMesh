@@ -33,7 +33,7 @@ const (
 	defaultFrameBurst        = 4000
 	defaultByteRate          = 4 << 20
 	defaultByteBurst         = 8 << 20
-	relayMaxIncomingStreams  = 32
+	relayMaxIncomingStreams  = 256
 	relayStreamReceiveWindow = 64 << 10
 	relayConnReceiveWindow   = 256 << 10
 )
@@ -334,7 +334,11 @@ func (s *Server) handleConn(conn *quic.Conn) {
 			s.handleDataStream(cc, stream)
 			continue
 		}
-		s.handleControlStream(cc, stream, header)
+		s.wg.Add(1)
+		go func(stream *quic.Stream, header [4]byte) {
+			defer s.wg.Done()
+			s.handleControlStream(cc, stream, header)
+		}(stream, header)
 	}
 }
 

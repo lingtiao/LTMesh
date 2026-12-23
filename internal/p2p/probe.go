@@ -77,6 +77,10 @@ func encodeProbe(id *identity.Identity, peerKey ed25519.PublicKey, typ byte, now
 }
 
 func decodeProbe(packet []byte, localKey, peerKey ed25519.PublicKey, now time.Time) (probe, error) {
+	return decodeProbeAllowed(packet, localKey, []ed25519.PublicKey{peerKey}, now)
+}
+
+func decodeProbeAllowed(packet []byte, localKey ed25519.PublicKey, allowed []ed25519.PublicKey, now time.Time) (probe, error) {
 	if !isProbePacket(packet) {
 		return probe{}, errNotProbe
 	}
@@ -92,11 +96,18 @@ func decodeProbe(packet []byte, localKey, peerKey ed25519.PublicKey, now time.Ti
 	}
 	sender := ed25519.PublicKey(append([]byte(nil), packet[14:46]...))
 	recipient := ed25519.PublicKey(append([]byte(nil), packet[46:78]...))
-	if len(peerKey) != ed25519.PublicKeySize || !bytes.Equal(sender, peerKey) {
-		return probe{}, fmt.Errorf("%w: unexpected sender", errInvalidProbe)
-	}
 	if len(localKey) != ed25519.PublicKeySize || !bytes.Equal(recipient, localKey) {
 		return probe{}, fmt.Errorf("%w: unexpected recipient", errInvalidProbe)
+	}
+	senderAllowed := false
+	for _, peerKey := range allowed {
+		if len(peerKey) == ed25519.PublicKeySize && bytes.Equal(sender, peerKey) {
+			senderAllowed = true
+			break
+		}
+	}
+	if !senderAllowed {
+		return probe{}, fmt.Errorf("%w: unexpected sender", errInvalidProbe)
 	}
 	if now.IsZero() {
 		now = time.Now()
