@@ -223,6 +223,12 @@ func (s *Server) handleConn(conn *quic.Conn) {
 }
 
 func (s *Server) handleStream(conn *quic.Conn, pubHex string, stream *quic.Stream, limiter *tokenBucket) {
+	// One request uses one bidirectional stream. Close our write side after the
+	// response and cancel the receive side so the peer's stream credit is
+	// released even when the client does not read the final FIN. Without this,
+	// frequent wait/query polling can exhaust MaxIncomingStreams and stall new
+	// control streams.
+	defer stream.CancelRead(0)
 	defer stream.Close()
 	_ = stream.SetReadDeadline(time.Now().Add(s.cfg.RequestTimeout))
 	_ = stream.SetWriteDeadline(time.Now().Add(s.cfg.RequestTimeout))
@@ -421,11 +427,11 @@ func protocolErrorResponse(err error) Response {
 
 func serverQUICConfig() *quic.Config {
 	return &quic.Config{
-		EnableDatagrams:     false,
-		MaxIdleTimeout:      90 * time.Second,
-		KeepAlivePeriod:     20 * time.Second,
-		HandshakeIdleTimeout: 5 * time.Second,
-		MaxIncomingStreams:  serverMaxIncomingStreams,
+		EnableDatagrams:       false,
+		MaxIdleTimeout:        90 * time.Second,
+		KeepAlivePeriod:       20 * time.Second,
+		HandshakeIdleTimeout:  5 * time.Second,
+		MaxIncomingStreams:    serverMaxIncomingStreams,
 		MaxIncomingUniStreams: -1,
 	}
 }

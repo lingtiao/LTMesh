@@ -114,6 +114,24 @@ func waitForServerErrorCode(t *testing.T, fn func() error, want string) {
 	}
 }
 
+func TestManySequentialQueriesDoNotExhaustStreams(t *testing.T) {
+	srv := newTestServer(t, Config{RateLimit: 1000, RateBurst: 1000})
+	idA := mustIdentity(t)
+	idB := mustIdentity(t)
+	client, _ := newTestClient(t, srv, idA)
+	ctx := testContext(t)
+	if _, err := client.Register(ctx, "node-a", "0.0.0.0:41001"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 32; i++ {
+		_, err := client.Query(ctx, idB.Public)
+		var serverErr *ServerError
+		if !errors.As(err, &serverErr) || serverErr.Code != ErrorPeerNotFound {
+			t.Fatalf("query %d error = %v, want peer_not_found", i, err)
+		}
+	}
+}
+
 func TestRegisterAndQuery(t *testing.T) {
 	srv := newTestServer(t, Config{})
 	idA := mustIdentity(t)
