@@ -14,11 +14,13 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"ltmesh/internal/config"
+	"ltmesh/internal/gateway"
 	"ltmesh/internal/identity"
 	"ltmesh/internal/p2p"
 	"ltmesh/internal/relay"
@@ -484,10 +486,17 @@ func refreshRelay(ctx context.Context, rc *relay.Client) {
 	}
 }
 
+type routePrefix struct {
+	network *net.IPNet
+	ones    int
+	peer    *peerState
+}
+
 type routingTable struct {
-	mu    sync.RWMutex
-	local [4]byte
-	byIP  map[[4]byte]*peerState
+	mu       sync.RWMutex
+	local    [4]byte
+	byIP     map[[4]byte]*peerState
+	prefixes []routePrefix
 }
 
 func newRoutingTable(local [4]byte, peers []*peerState) *routingTable {
@@ -497,8 +506,33 @@ func newRoutingTable(local [4]byte, peers []*peerState) *routingTable {
 			continue
 		}
 		table.byIP[peer.ip] = peer
+		table.addPeerPrefixesLocked(peer)
 	}
 	return table
+}
+
+func (t *routingTable) addPeerPrefixesLocked(peer *peerState) {
+	for _, cidr := range peer.cfg.LANRoutes {
+		_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil || network == nil || network.IP.To4() == nil {
+			continue
+		}
+		ones, bits := network.Mask.Size()
+		if bits != 32 || ones < 1 || ones > 32 {
+			continue
+		}
+		duplicate := false
+		for _, existing := range t.prefixes {
+			if existing.peer == peer && existing.ones == ones && existing.network.String() == network.String() {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		t.prefixes = append(t.prefixes, routePrefix{network: network, ones: ones, peer: peer})
+	}
 }
 
 func (t *routingTable) lookup(dst [4]byte) *peerState {
@@ -507,7 +541,28 @@ func (t *routingTable) lookup(dst [4]byte) *peerState {
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.byIP[dst]
+	best := t.byIP[dst]
+	bestLen := -1
+	if best != nil {
+		bestLen = 32
+	}
+	ambiguous := false
+	for _, prefix := range t.prefixes {
+		if !prefix.network.Contains(dst[:]) {
+			continue
+		}
+		if prefix.ones > bestLen {
+			best = prefix.peer
+			bestLen = prefix.ones
+			ambiguous = false
+		} else if prefix.ones == bestLen && prefix.peer != best {
+			ambiguous = true
+		}
+	}
+	if ambiguous {
+		return nil
+	}
+	return best
 }
 
 func (t *routingTable) set(peer *peerState) {
@@ -516,6 +571,7 @@ func (t *routingTable) set(peer *peerState) {
 	}
 	t.mu.Lock()
 	t.byIP[peer.ip] = peer
+	t.addPeerPrefixesLocked(peer)
 	t.mu.Unlock()
 }
 
@@ -542,6 +598,7 @@ type Node struct {
 	listener *tunnel.MultiListener
 	rv       *rendezvous.Client
 	rc       *relay.Client
+	gateway  *gateway.Manager
 
 	peers     []*peerState
 	peerByKey map[string]*peerState
@@ -645,12 +702,29 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 		peerKeys = append(peerKeys, key)
 	}
 	node.routes = newRoutingTable(local4, node.peers)
-	node.acl = newPacketACL(local4, node.peers, cfg.Services)
+	node.acl = newPacketACL(local4, node.peers, cfg.Services, cfg.LANRoutes...)
+
+	lanRoutes := make([]string, 0)
+	seenLANRoutes := make(map[string]struct{})
+	for _, peer := range node.peers {
+		for _, cidr := range peer.cfg.LANRoutes {
+			if _, exists := seenLANRoutes[cidr]; exists {
+				continue
+			}
+			seenLANRoutes[cidr] = struct{}{}
+			lanRoutes = append(lanRoutes, cidr)
+		}
+	}
+	if err := gateway.Validate(cfg); err != nil {
+		_ = node.Close()
+		return nil, fmt.Errorf("validate LAN gateway: %w", err)
+	}
 
 	dev, err := tun.Open(tun.Config{
 		Name:         cfg.TUN,
 		LocalIP:      cfg.VirtualIP,
 		PeerIPs:      peerIPs,
+		Routes:       lanRoutes,
 		MTU:          cfg.MTU,
 		WintunDLL:    wintunDLL,
 		AllowNoPeers: len(node.peers) == 0,
@@ -660,6 +734,12 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 		return nil, fmt.Errorf("open TUN: %w", err)
 	}
 	node.dev = dev
+	if gw, err := gateway.Open(cfg); err != nil {
+		_ = node.Close()
+		return nil, fmt.Errorf("open LAN gateway: %w", err)
+	} else {
+		node.gateway = gw
+	}
 	log.Printf("TUN ready name=%s local=%s peers=%d mtu=%d", dev.Name(), cfg.VirtualIP, len(peerIPs), dev.MTU())
 	if info, ok := dev.(interface{ Info() string }); ok {
 		if fields := info.Info(); fields != "" {
@@ -1047,7 +1127,7 @@ func (n *Node) dispatch(packet []byte) {
 		return
 	}
 	if peer.enqueue(packet) && n.acl != nil {
-		n.acl.observeOutbound(packet)
+		n.acl.observeOutbound(packet, peer)
 	}
 }
 
@@ -1093,6 +1173,11 @@ func (n *Node) Close() error {
 		if n.socket != nil {
 			if err := n.socket.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close shared UDP socket: %w", err))
+			}
+		}
+		if n.gateway != nil {
+			if err := n.gateway.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close LAN gateway: %w", err))
 			}
 		}
 		if n.dev != nil {

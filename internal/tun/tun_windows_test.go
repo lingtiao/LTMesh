@@ -89,6 +89,25 @@ func TestNormalizeWindowsConfig(t *testing.T) {
 	}
 
 	c, err = normalizeWindowsConfig(Config{
+		LocalIP: " 10.200.0.1 ",
+		PeerIP:  "10.200.0.2",
+		Routes:  []string{"192.168.2.5/24", "192.168.2.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("LAN routes rejected: %v", err)
+	}
+	if len(c.lanRoutes) != 1 || c.lanRoutes[0].prefixLen != 24 || !c.lanRoutes[0].ip.Equal(net.ParseIP("192.168.2.0")) {
+		t.Fatalf("normalized LAN routes = %+v", c.lanRoutes)
+	}
+	if _, err := normalizeWindowsConfig(Config{
+		LocalIP: "10.200.0.1",
+		PeerIP:  "10.200.0.2",
+		Routes:  []string{"0.0.0.0/0"},
+	}); err == nil {
+		t.Fatal("default route was accepted")
+	}
+
+	c, err = normalizeWindowsConfig(Config{
 		Name:    strings.Repeat("a", maxAdapterNameLen),
 		LocalIP: "10.200.0.1",
 		PeerIP:  "10.200.0.2",

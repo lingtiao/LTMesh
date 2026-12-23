@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -550,6 +551,131 @@ func TestServicesControlModeDefersPeerMembership(t *testing.T) {
 	}
 	if err := bad.Validate(local.Public); err == nil {
 		t.Fatal("control-mode service accepted the local key as a peer")
+	}
+}
+
+func TestLANRouteValidation(t *testing.T) {
+	local := mustIdentity(t)
+	peerB := mustIdentity(t)
+	peerC := mustIdentity(t)
+	base := func() *Config {
+		return &Config{
+			Name:       "node-a",
+			VirtualIP:  "10.200.0.10",
+			Rendezvous: "203.0.113.10:7778",
+			ServerKey:  mustIdentity(t).PublicKeyHex(),
+			Relay:      "203.0.113.10:7779",
+			RelayKey:   mustIdentity(t).PublicKeyHex(),
+			Peers: []Peer{
+				peerFor(t, peerB, "node-b", "10.200.0.11"),
+				peerFor(t, peerC, "node-c", "10.200.0.12"),
+			},
+		}
+	}
+	cfg := base()
+	cfg.LANInterface = "eth1"
+	cfg.LANRoutes = []LANRoute{
+		{Name: "office", CIDR: "192.168.2.7/24", AllowedPeers: []string{peerB.PublicKeyHex()}, Masquerade: true},
+		{Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{peerC.PublicKeyHex()}},
+		{Name: "office-nested", CIDR: "192.168.2.128/25", AllowedPeers: []string{peerC.PublicKeyHex()}},
+	}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("valid LAN config rejected: %v", err)
+	}
+	if len(cfg.LANRoutes) != 3 || cfg.LANRoutes[0].CIDR != "192.168.2.0/24" || cfg.LANRoutes[2].CIDR != "192.168.2.128/25" {
+		t.Fatalf("valid LAN routes = %+v", cfg.LANRoutes)
+	}
+
+	cases := []struct {
+		name string
+		fn   func(*Config)
+	}{
+		{"missing interface", func(c *Config) { c.LANInterface = "" }},
+		{"interface without routes", func(c *Config) { c.LANRoutes = nil }},
+		{"loopback interface", func(c *Config) { c.LANInterface = "lo" }},
+		{"tun interface", func(c *Config) { c.TUN = "eth1" }},
+		{"default route", func(c *Config) { c.LANRoutes[0].CIDR = "0.0.0.0/0" }},
+		{"loopback route", func(c *Config) { c.LANRoutes[0].CIDR = "127.0.0.0/8" }},
+		{"link-local route", func(c *Config) { c.LANRoutes[0].CIDR = "169.254.0.0/16" }},
+		{"multicast route", func(c *Config) { c.LANRoutes[0].CIDR = "224.0.0.0/4" }},
+		{"reserved route", func(c *Config) { c.LANRoutes[0].CIDR = "240.0.0.0/4" }},
+		{"zero network route", func(c *Config) { c.LANRoutes[0].CIDR = "0.0.0.0/8" }},
+		{"shared address route", func(c *Config) { c.LANRoutes[0].CIDR = "100.64.0.0/10" }},
+		{"documentation route", func(c *Config) { c.LANRoutes[0].CIDR = "203.0.113.0/24" }},
+		{"overlay local IP", func(c *Config) { c.LANRoutes[0].CIDR = "10.200.0.0/24" }},
+		{"overlay peer IP", func(c *Config) { c.LANRoutes[0].CIDR = "10.200.0.8/29" }},
+		{"endpoint IP", func(c *Config) { c.LANRoutes[0].CIDR = "203.0.113.0/25" }},
+		{"duplicate own CIDR", func(c *Config) { c.LANRoutes[1].CIDR = "192.168.2.0/24" }},
+		{"duplicate name", func(c *Config) { c.LANRoutes[1].Name = "office" }},
+		{"allowed peer unknown", func(c *Config) {
+			c.LANRoutes[0].AllowedPeers = []string{peerFor(t, mustIdentity(t), "x", "10.9.9.9").PublicKey}
+		}},
+		{"allowed peer duplicate", func(c *Config) {
+			c.LANRoutes[0].AllowedPeers = []string{peerB.PublicKeyHex(), strings.ToUpper(peerB.PublicKeyHex())}
+		}},
+		{"allowed peer local", func(c *Config) { c.LANRoutes[0].AllowedPeers = []string{local.PublicKeyHex()} }},
+		{"too many routes", func(c *Config) {
+			c.LANRoutes = make([]LANRoute, 0, MaxLANRoutes+1)
+			for i := 0; i <= MaxLANRoutes; i++ {
+				c.LANRoutes = append(c.LANRoutes, LANRoute{Name: "r" + string(rune('a'+i)), CIDR: fmt.Sprintf("10.%d.0.0/16", i)})
+			}
+		}},
+		{"peer route default", func(c *Config) { c.Peers[0].LANRoutes = []string{"0.0.0.0/0"} }},
+		{"peer route reserved", func(c *Config) { c.Peers[0].LANRoutes = []string{"169.254.1.0/24"} }},
+		{"peer route contains peer IP", func(c *Config) { c.Peers[0].LANRoutes = []string{"10.200.0.0/24"} }},
+		{"peer route overlaps own", func(c *Config) { c.Peers[0].LANRoutes = []string{"192.168.2.128/25"} }},
+		{"peer routes overlap each other", func(c *Config) {
+			c.Peers[0].LANRoutes = []string{"10.10.1.0/24"}
+			c.Peers[1].LANRoutes = []string{"10.10.0.0/16"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			c.LANInterface = "eth1"
+			c.LANRoutes = []LANRoute{
+				{Name: "office", CIDR: "192.168.2.0/24", AllowedPeers: []string{peerB.PublicKeyHex()}},
+				{Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{peerC.PublicKeyHex()}},
+			}
+			tc.fn(c)
+			if err := c.Validate(local.Public); err == nil {
+				t.Fatal("invalid LAN config was accepted")
+			}
+		})
+	}
+}
+
+func TestLANRoutesControlModeDeferredMembership(t *testing.T) {
+	local := mustIdentity(t)
+	peer := mustIdentity(t)
+	serverID := mustIdentity(t)
+	cfg := &Config{
+		Name:         "node-a",
+		Rendezvous:   "203.0.113.10:7778",
+		ServerKey:    serverID.PublicKeyHex(),
+		Control:      "203.0.113.10:7780",
+		ControlKey:   serverID.PublicKeyHex(),
+		Network:      "net-a",
+		LANInterface: "eth1",
+		LANRoutes: []LANRoute{{
+			Name: "office", CIDR: "192.168.2.0/24",
+			AllowedPeers: []string{peer.PublicKeyHex()},
+		}},
+	}
+	if err := cfg.Validate(local.Public); err != nil {
+		t.Fatalf("control-mode LAN routes should defer peer membership: %v", err)
+	}
+	effective := &Config{
+		Name:         "node-a",
+		VirtualIP:    "10.200.0.10",
+		Rendezvous:   "203.0.113.10:7778",
+		ServerKey:    serverID.PublicKeyHex(),
+		LANInterface: "eth1",
+		Peers:        []Peer{peerFor(t, mustIdentity(t), "node-b", "10.200.0.11")},
+		LANRoutes:    cfg.LANRoutes,
+	}
+	if err := effective.Validate(local.Public); err == nil {
+		t.Fatal("effective config accepted a LAN route allowed peer outside the peer list")
 	}
 }
 

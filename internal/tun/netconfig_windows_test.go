@@ -70,6 +70,25 @@ func TestNewPeerRouteRow(t *testing.T) {
 	}
 }
 
+func TestNewPrefixRouteRow(t *testing.T) {
+	const luid = uint64(0xabcdef)
+	network := net.ParseIP("192.168.2.0")
+	row, err := newPrefixRouteRow(luid, network, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.InterfaceLuid != luid || row.DestinationPrefix.PrefixLength != 24 {
+		t.Fatalf("route identity = (0x%x, /%d)", row.InterfaceLuid, row.DestinationPrefix.PrefixLength)
+	}
+	dst := (*windows.RawSockaddrInet4)(unsafe.Pointer(&row.DestinationPrefix.Prefix))
+	if dst.Family != windows.AF_INET || !net.IP(dst.Addr[:]).Equal(network) {
+		t.Fatalf("prefix destination = family %d address %s", dst.Family, net.IP(dst.Addr[:]))
+	}
+	if _, err := newPrefixRouteRow(luid, network, 0); err == nil {
+		t.Fatal("default route prefix length 0 was accepted")
+	}
+}
+
 func TestSetIPv4SockaddrRejectsIPv6(t *testing.T) {
 	var sa windows.RawSockaddrInet
 	if err := setIPv4Sockaddr(&sa, net.ParseIP("fd00::1")); err == nil {

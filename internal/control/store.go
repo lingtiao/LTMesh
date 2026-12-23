@@ -21,6 +21,7 @@ type stateFile struct {
 type stateNetwork struct {
 	Leases   map[string]stateLease     `json:"leases"`
 	Services map[string][]stateService `json:"services,omitempty"`
+	Gateways map[string]stateGateway   `json:"gateways,omitempty"`
 }
 
 type stateLease struct {
@@ -34,6 +35,18 @@ type stateService struct {
 	Protocol     string   `json:"protocol"`
 	Port         int      `json:"port"`
 	AllowedPeers []string `json:"allowed_peers,omitempty"`
+}
+
+type stateGateway struct {
+	LANInterface string       `json:"lan_interface"`
+	Routes       []stateRoute `json:"routes"`
+}
+
+type stateRoute struct {
+	Name         string   `json:"name"`
+	CIDR         string   `json:"cidr"`
+	AllowedPeers []string `json:"allowed_peers,omitempty"`
+	Masquerade   bool     `json:"masquerade,omitempty"`
 }
 
 func newStateFile() *stateFile {
@@ -84,6 +97,9 @@ func loadState(path string) (*stateFile, error) {
 		}
 		if network.Services == nil {
 			network.Services = make(map[string][]stateService)
+		}
+		if network.Gateways == nil {
+			network.Gateways = make(map[string]stateGateway)
 		}
 		state.Networks[id] = network
 	}

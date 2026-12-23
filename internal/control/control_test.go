@@ -1082,6 +1082,418 @@ func TestServicesNetworkLimit(t *testing.T) {
 	}
 }
 
+func routeIndex(routes []Route) map[string]Route {
+	out := make(map[string]Route, len(routes))
+	for _, route := range routes {
+		out[route.OwnerPublicKey+"|"+route.Name] = route
+	}
+	return out
+}
+
+func TestRoutesPublishDiscoveryPersistenceAndRevocation(t *testing.T) {
+	idA, idB, idC, idD := mustIdentity(t), mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	cfg := testControlConfig(300, idA, idB, idC)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	ctx := testContext(t)
+	srv1 := newControlServer(t, cfg, statePath)
+	clientA := dialTestClient(t, srv1, idA)
+	clientB := dialTestClient(t, srv1, idB)
+	clientC := dialTestClient(t, srv1, idC)
+	clientD := dialTestClient(t, srv1, idD)
+
+	bRoutes := []Route{
+		{Name: "office", CIDR: "192.168.2.0/24", AllowedPeers: []string{idA.PublicKeyHex()}, Masquerade: true},
+		{Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{idA.PublicKeyHex(), idC.PublicKeyHex()}},
+		{Name: "private", CIDR: "192.168.9.0/24"},
+	}
+	if err := clientB.PublishRoutes(ctx, "net-a", "eth1", bRoutes); err != nil {
+		t.Fatalf("publish B routes: %v", err)
+	}
+	if err := clientA.PublishRoutes(ctx, "net-a", "eth0", []Route{{
+		Name: "office-a", CIDR: "10.50.0.0/24", AllowedPeers: []string{idB.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("publish A routes: %v", err)
+	}
+	discoveredA, err := clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexA := routeIndex(discoveredA)
+	for _, key := range []string{idB.PublicKeyHex() + "|office", idB.PublicKeyHex() + "|lab", idA.PublicKeyHex() + "|office-a"} {
+		if _, ok := indexA[key]; !ok {
+			t.Fatalf("A route discovery missing %s: %+v", key, discoveredA)
+		}
+	}
+	if _, ok := indexA[idB.PublicKeyHex()+"|private"]; ok {
+		t.Fatal("A discovery leaked B's private route")
+	}
+	for _, route := range discoveredA {
+		if len(route.AllowedPeers) != 0 {
+			t.Fatalf("route discovery leaked allowed_peers: %+v", route)
+		}
+	}
+	discoveredC, err := clientC.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexC := routeIndex(discoveredC)
+	if _, ok := indexC[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatalf("C discovery missing lab route: %+v", discoveredC)
+	}
+	if _, ok := indexC[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("C discovery leaked B's office route")
+	}
+	if _, ok := indexC[idA.PublicKeyHex()+"|office-a"]; ok {
+		t.Fatal("C discovery leaked A's route")
+	}
+	discoveredB, err := clientB.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexB := routeIndex(discoveredB)
+	for _, key := range []string{idB.PublicKeyHex() + "|office", idB.PublicKeyHex() + "|lab", idB.PublicKeyHex() + "|private", idA.PublicKeyHex() + "|office-a"} {
+		if _, ok := indexB[key]; !ok {
+			t.Fatalf("B route discovery missing %s: %+v", key, discoveredB)
+		}
+	}
+	if _, err := clientD.SyncRoutes(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("outsider route sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	state, err := loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := state.Networks["net-a"].Gateways[idB.PublicKeyHex()]
+	if gateway.LANInterface != "eth1" || len(gateway.Routes) != 3 {
+		t.Fatalf("state gateway = %+v", gateway)
+	}
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []*identity.Identity{idA, idB, idC} {
+		if bytes.Contains(data, []byte(hex.EncodeToString(id.Private))) {
+			t.Fatal("route state contains a private key")
+		}
+	}
+
+	// Owner disconnect does not silently revoke persisted metadata; an empty
+	// publish removes all old routes and an owner field cannot hijack another.
+	_ = clientB.Close()
+	discoveredA, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|office"]; !ok {
+		t.Fatal("owner disconnect unexpectedly removed persisted route metadata")
+	}
+	clientB = dialTestClient(t, srv1, idB)
+	if err := clientB.PublishRoutes(ctx, "net-a", "", nil); err != nil {
+		t.Fatalf("empty route publish: %v", err)
+	}
+	discoveredA, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("empty route publish left an old route visible")
+	}
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Networks["net-a"].Gateways[idB.PublicKeyHex()].Routes) != 0 {
+		t.Fatalf("empty route publish left state: %+v", state.Networks["net-a"].Gateways[idB.PublicKeyHex()])
+	}
+	if err := clientB.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{idA.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatalf("replacement route publish: %v", err)
+	}
+	_, err = clientB.request(ctx, Message{
+		Version: Version, Type: TypePublishRoutes, Network: "net-a",
+		OwnerPublicKey: idA.PublicKeyHex(), LANInterface: "eth1",
+		Routes: []Route{{Name: "hijack", CIDR: "198.18.0.0/15"}},
+	})
+	if errorCode(err) != ErrorForbidden {
+		t.Fatalf("route owner mismatch code = %q, want %q", errorCode(err), ErrorForbidden)
+	}
+	discoveredA, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idA.PublicKeyHex()+"|hijack"]; ok {
+		t.Fatal("route owner mismatch modified another node's routes")
+	}
+
+	invalid := []struct {
+		name         string
+		lanInterface string
+		routes       []Route
+		code         string
+	}{
+		{"missing interface", "", []Route{{Name: "x", CIDR: "192.168.20.0/24"}}, ErrorInvalidRoute},
+		{"default route", "eth1", []Route{{Name: "x", CIDR: "0.0.0.0/0"}}, ErrorInvalidRoute},
+		{"reserved route", "eth1", []Route{{Name: "x", CIDR: "224.0.0.0/4"}}, ErrorInvalidRoute},
+		{"duplicate name", "eth1", []Route{{Name: "x", CIDR: "192.168.20.0/24"}, {Name: "x", CIDR: "192.168.21.0/24"}}, ErrorInvalidRoute},
+		{"duplicate own CIDR", "eth1", []Route{{Name: "x", CIDR: "192.168.20.0/24"}, {Name: "y", CIDR: "192.168.20.0/24"}}, ErrorRouteConflict},
+		{"unknown allowed peer", "eth1", []Route{{Name: "x", CIDR: "192.168.20.0/24", AllowedPeers: []string{idD.PublicKeyHex()}}}, ErrorUnauthorizedPeer},
+		{"duplicate allowed peer", "eth1", []Route{{Name: "x", CIDR: "192.168.20.0/24", AllowedPeers: []string{idA.PublicKeyHex(), idA.PublicKeyHex()}}}, ErrorInvalidRoute},
+		{"owner allowed peer", "eth1", []Route{{Name: "x", CIDR: "192.168.20.0/24", AllowedPeers: []string{idB.PublicKeyHex()}}}, ErrorUnauthorizedPeer},
+		{"overlay overlap", "eth1", []Route{{Name: "x", CIDR: "10.200.0.0/25"}}, ErrorRouteConflict},
+		{"other gateway overlap", "eth1", []Route{{Name: "x", CIDR: "10.50.0.0/24"}}, ErrorRouteConflict},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := clientB.PublishRoutes(ctx, "net-a", tc.lanInterface, tc.routes); errorCode(err) != tc.code {
+				t.Fatalf("error code = %q, want %q (err=%v)", errorCode(err), tc.code, err)
+			}
+		})
+	}
+	tooMany := make([]Route, 0, config.MaxLANRoutes+1)
+	for i := 0; i <= config.MaxLANRoutes; i++ {
+		tooMany = append(tooMany, Route{Name: fmt.Sprintf("r-%d", i), CIDR: fmt.Sprintf("10.%d.0.0/16", i+100)})
+	}
+	if err := clientB.PublishRoutes(ctx, "net-a", "eth1", tooMany); errorCode(err) != ErrorTooManyRoutes {
+		t.Fatalf("too many routes code = %q, want %q", errorCode(err), ErrorTooManyRoutes)
+	}
+	discoveredA, err = clientA.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatal("rejected route publish removed the previous route")
+	}
+
+	// Restart preserves route metadata.
+	if err := srv1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := newControlServer(t, cfg, statePath)
+	clientA2 := dialTestClient(t, srv2, idA)
+	clientB2 := dialTestClient(t, srv2, idB)
+	clientC2 := dialTestClient(t, srv2, idC)
+	discoveredA, err = clientA2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatal("route metadata did not survive control restart")
+	}
+	if _, err := clientB2.SyncRoutes(ctx, "net-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Removing a member filters it from allowed_peers and its route ownership;
+	// removing the gateway removes its routes.
+	cfgWithoutA := cfg
+	cfgWithoutA.Networks = append([]NetworkConfig(nil), cfg.Networks...)
+	cfgWithoutA.Networks[0].Members = append([]MemberConfig(nil), cfg.Networks[0].Members[1:]...)
+	if err := srv2.Reload(cfgWithoutA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientA2.SyncRoutes(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed member route sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	discoveredC, err = clientC2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("removed allowed peer still saw the route")
+	}
+	discoveredB, err = clientB2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredB)[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatal("owner lost its own route after allowed peer removal")
+	}
+	state, err = loadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Networks["net-a"].Gateways[idB.PublicKeyHex()]; len(got.Routes) != 1 || len(got.Routes[0].AllowedPeers) != 0 {
+		t.Fatalf("removed allowed peer remained in route state: %+v", got)
+	}
+	if _, ok := state.Networks["net-a"].Gateways[idA.PublicKeyHex()]; ok {
+		t.Fatal("removed gateway's routes remained in state")
+	}
+	if err := clientB2.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "lab", CIDR: "172.16.5.0/24", AllowedPeers: []string{idC.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	discoveredC, err = clientC2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; !ok {
+		t.Fatal("newly authorized peer did not see the route")
+	}
+	cfgWithoutB := cfg
+	cfgWithoutB.Networks = append([]NetworkConfig(nil), cfg.Networks...)
+	cfgWithoutB.Networks[0].Members = []MemberConfig{
+		cfg.Networks[0].Members[0],
+		cfg.Networks[0].Members[2],
+	}
+	if err := srv2.Reload(cfgWithoutB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientB2.SyncRoutes(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed gateway route sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	discoveredC, err = clientC2.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredC)[idB.PublicKeyHex()+"|lab"]; ok {
+		t.Fatal("removed gateway's route remained visible")
+	}
+}
+
+func TestRoutesNetworkIsolationAndLimit(t *testing.T) {
+	idA, idB, idC := mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	cfg := Config{
+		LeaseTTLSeconds: 300,
+		Networks: []NetworkConfig{
+			{
+				ID: "net-a", Name: "Network A", CIDR: "10.200.0.0/24",
+				PoolStart: "10.200.0.10", PoolEnd: "10.200.0.20",
+				Members: []MemberConfig{
+					{Name: "node-a", PublicKey: idA.PublicKeyHex()},
+					{Name: "node-b", PublicKey: idB.PublicKeyHex()},
+				},
+			},
+			{
+				ID: "net-b", Name: "Network B", CIDR: "10.201.0.0/24",
+				PoolStart: "10.201.0.10", PoolEnd: "10.201.0.20",
+				Members: []MemberConfig{
+					{Name: "node-a", PublicKey: idA.PublicKeyHex()},
+					{Name: "node-c", PublicKey: idC.PublicKeyHex()},
+				},
+			},
+		},
+	}
+	srv := newControlServer(t, cfg, filepath.Join(t.TempDir(), "state.json"))
+	ctx := testContext(t)
+	clientA := dialTestClient(t, srv, idA)
+	clientB := dialTestClient(t, srv, idB)
+	clientC := dialTestClient(t, srv, idC)
+	if err := clientA.PublishRoutes(ctx, "net-a", "eth1", []Route{{
+		Name: "office", CIDR: "192.168.2.0/24", AllowedPeers: []string{idB.PublicKeyHex()},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	discoveredB, err := clientB.SyncRoutes(ctx, "net-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredB)[idA.PublicKeyHex()+"|office"]; !ok {
+		t.Fatal("net-a route missing for authorized member")
+	}
+	discoveredA, err := clientA.SyncRoutes(ctx, "net-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routeIndex(discoveredA)[idA.PublicKeyHex()+"|office"]; ok {
+		t.Fatal("net-a route leaked into net-b")
+	}
+	if _, err := clientB.SyncRoutes(ctx, "net-b"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("cross-network route sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+	if _, err := clientC.SyncRoutes(ctx, "net-a"); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("cross-network route sync code = %q, want %q", errorCode(err), ErrorUnauthorized)
+	}
+}
+
+func TestRoutesNetworkLimit(t *testing.T) {
+	ids := make([]*identity.Identity, 17)
+	for i := range ids {
+		ids[i] = mustIdentity(t)
+	}
+	cfg := testControlConfig(300, ids...)
+	srv := newControlServer(t, cfg, filepath.Join(t.TempDir(), "state.json"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clients := make([]*Client, len(ids))
+	for i, id := range ids {
+		clients[i] = dialTestClient(t, srv, id)
+	}
+	for i := 0; i < 16; i++ {
+		routes := make([]Route, 0, config.MaxLANRoutes)
+		for j := 0; j < config.MaxLANRoutes; j++ {
+			routes = append(routes, Route{Name: fmt.Sprintf("r-%d", j), CIDR: fmt.Sprintf("10.%d.%d.0/24", i+1, j)})
+		}
+		if err := clients[i].PublishRoutes(ctx, "net-a", "eth1", routes); err != nil {
+			t.Fatalf("owner %d publish: %v", i, err)
+		}
+	}
+	if err := clients[16].PublishRoutes(ctx, "net-a", "eth1", []Route{{Name: "overflow", CIDR: "10.50.0.0/24"}}); errorCode(err) != ErrorTooManyRoutes {
+		t.Fatalf("network route limit code = %q, want %q", errorCode(err), ErrorTooManyRoutes)
+	}
+}
+
+func TestApplyRoutesValidation(t *testing.T) {
+	idA, idB, idC, idD := mustIdentity(t), mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	base := config.Config{
+		Name:         "node-a",
+		VirtualIP:    "10.200.0.10",
+		Rendezvous:   "203.0.113.10:7778",
+		ServerKey:    idB.PublicKeyHex(),
+		Relay:        "203.0.113.10:7779",
+		RelayKey:     idB.PublicKeyHex(),
+		LANInterface: "eth1",
+		Peers: []config.Peer{
+			{Name: "node-b", PublicKey: idB.PublicKeyHex(), VirtualIP: "10.200.0.11"},
+			{Name: "node-c", PublicKey: idC.PublicKeyHex(), VirtualIP: "10.200.0.12"},
+		},
+		LANRoutes: []config.LANRoute{{
+			Name: "own", CIDR: "10.30.0.0/24", AllowedPeers: []string{idB.PublicKeyHex()},
+		}},
+	}
+	if err := base.Validate(idA.Public); err != nil {
+		t.Fatalf("base config: %v", err)
+	}
+	routes := []Route{
+		{OwnerPublicKey: idB.PublicKeyHex(), Name: "office", CIDR: "192.168.2.0/24", Masquerade: true},
+		{OwnerPublicKey: idC.PublicKeyHex(), Name: "lab", CIDR: "172.16.5.0/24"},
+		{OwnerPublicKey: idA.PublicKeyHex(), Name: "own", CIDR: "10.30.0.0/24", Masquerade: true},
+		{OwnerPublicKey: idD.PublicKeyHex(), Name: "unknown-owner", CIDR: "192.168.30.0/24"},
+	}
+	effective, err := ApplyRoutes(&base, idA.Public, routes)
+	if err != nil {
+		t.Fatalf("ApplyRoutes: %v", err)
+	}
+	if len(effective.Peers[0].LANRoutes) != 1 || effective.Peers[0].LANRoutes[0] != "192.168.2.0/24" {
+		t.Fatalf("B LAN routes = %v", effective.Peers[0].LANRoutes)
+	}
+	if len(effective.Peers[1].LANRoutes) != 1 || effective.Peers[1].LANRoutes[0] != "172.16.5.0/24" {
+		t.Fatalf("C LAN routes = %v", effective.Peers[1].LANRoutes)
+	}
+	if _, err := ApplyRoutes(&base, idA.Public, []Route{
+		{OwnerPublicKey: idB.PublicKeyHex(), Name: "office", CIDR: "192.168.2.0/24"},
+		{OwnerPublicKey: idC.PublicKeyHex(), Name: "lab", CIDR: "192.168.2.128/25"},
+	}); err == nil {
+		t.Fatal("overlapping gateway routes were accepted")
+	}
+	if _, err := ApplyRoutes(&base, idA.Public, []Route{
+		{OwnerPublicKey: idB.PublicKeyHex(), Name: "overlay", CIDR: "10.200.0.0/24"},
+	}); err == nil {
+		t.Fatal("route overlapping overlay was accepted")
+	}
+	if _, err := ApplyRoutes(&base, idA.Public, []Route{
+		{OwnerPublicKey: idB.PublicKeyHex(), Name: "spoof", CIDR: "192.168.2.0/24", AllowedPeers: []string{idA.PublicKeyHex()}},
+	}); err == nil {
+		t.Fatal("route discovery with allowed_peers was accepted")
+	}
+	if _, err := ApplyRoutes(&base, idA.Public, []Route{
+		{OwnerPublicKey: idB.PublicKeyHex(), Name: "default", CIDR: "0.0.0.0/0"},
+	}); err == nil {
+		t.Fatal("default route was accepted")
+	}
+}
+
 func TestApplyLeaseValidationAndStaticCompatibility(t *testing.T) {
 	idA, idB := mustIdentity(t), mustIdentity(t)
 	cfg := config.Config{

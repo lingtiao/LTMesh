@@ -28,6 +28,8 @@ const (
 	MaxPeers = 64
 	// MaxServices bounds the number of locally published services in one node.
 	MaxServices = 16
+	// MaxLANRoutes bounds the number of locally published LAN routes in one node.
+	MaxLANRoutes = 16
 
 	// DefaultTUN is the default TUN/Wintun adapter name.
 	DefaultTUN = "ltmesh0"
@@ -85,11 +87,12 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 
 // Peer is one configured remote node.
 type Peer struct {
-	Name       string `json:"name"`
-	PublicKey  string `json:"public_key"`
-	VirtualIP  string `json:"virtual_ip"`
-	Relay      *bool  `json:"relay,omitempty"`
-	ForceRelay bool   `json:"force_relay,omitempty"`
+	Name       string   `json:"name"`
+	PublicKey  string   `json:"public_key"`
+	VirtualIP  string   `json:"virtual_ip"`
+	Relay      *bool    `json:"relay,omitempty"`
+	ForceRelay bool     `json:"force_relay,omitempty"`
+	LANRoutes  []string `json:"lan_routes,omitempty"`
 }
 
 // Service is one locally published TCP/UDP service. The owner is always the
@@ -99,6 +102,15 @@ type Service struct {
 	Protocol     string   `json:"protocol"`
 	Port         int      `json:"port"`
 	AllowedPeers []string `json:"allowed_peers,omitempty"`
+}
+
+// LANRoute is one subnet behind this gateway and the explicit peers allowed
+// to reach it through the overlay.
+type LANRoute struct {
+	Name         string   `json:"name"`
+	CIDR         string   `json:"cidr"`
+	AllowedPeers []string `json:"allowed_peers,omitempty"`
+	Masquerade   bool     `json:"masquerade,omitempty"`
 }
 
 // Config is the node-level multi-peer configuration.
@@ -131,6 +143,11 @@ type Config struct {
 	// Services are locally published TCP/UDP services and their per-peer
 	// access lists. They are enforced by the local mesh data plane.
 	Services []Service `json:"services,omitempty"`
+
+	// LANInterface and LANRoutes describe subnets behind this node when it acts
+	// as a LAN gateway. LANRoutes are only enforced by the owning gateway.
+	LANInterface string     `json:"lan_interface,omitempty"`
+	LANRoutes    []LANRoute `json:"lan_routes,omitempty"`
 
 	// AllowEmptyPeers is only set internally for a validated control-mode
 	// result whose network currently has no other members.
@@ -245,6 +262,21 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 	}
 	if err := validateInterfaceName("tun", c.TUN); err != nil {
 		return err
+	}
+	c.LANInterface = strings.TrimSpace(c.LANInterface)
+	if c.LANInterface != "" {
+		if err := ValidateLANInterface(c.LANInterface); err != nil {
+			return err
+		}
+		if c.LANInterface == c.TUN {
+			return errors.New("lan_interface must not equal the TUN interface name")
+		}
+	}
+	if len(c.LANRoutes) > 0 && c.LANInterface == "" {
+		return errors.New("lan_interface is required when lan_routes is non-empty")
+	}
+	if len(c.LANRoutes) == 0 && c.LANInterface != "" {
+		return errors.New("lan_interface requires at least one lan_routes entry")
 	}
 
 	if c.MTU == 0 {
@@ -373,6 +405,9 @@ func (c *Config) Validate(localKey ed25519.PublicKey) error {
 	if err := c.validateServices(localKey, seenKeys, true); err != nil {
 		return err
 	}
+	if err := c.validateLANRoutes(localKey, seenKeys, true); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -437,6 +472,211 @@ func (c *Config) validateServices(localKey ed25519.PublicKey, peerKeys map[strin
 	return nil
 }
 
+// ValidateLANInterface checks the structural constraints of a gateway LAN
+// interface name. The mesh runtime additionally verifies that the interface
+// exists, is up, and has an IPv4 address.
+func ValidateLANInterface(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("lan_interface is required")
+	}
+	if len(value) > 15 {
+		return fmt.Errorf("lan_interface %q is too long (maximum 15 characters)", value)
+	}
+	if value == "lo" {
+		return errors.New("lan_interface must not be the loopback interface")
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' {
+			return fmt.Errorf("lan_interface %q contains an invalid character", value)
+		}
+	}
+	return nil
+}
+
+// ParseLANCIDR validates and canonicalizes one published LAN IPv4 CIDR. The
+// default route, loopback, link-local, multicast, and reserved/special-use
+// ranges are rejected.
+func ParseLANCIDR(field, value string) (*net.IPNet, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, fmt.Errorf("%s is required", field)
+	}
+	ip, network, err := net.ParseCIDR(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be an IPv4 CIDR: %w", field, err)
+	}
+	ip4 := ip.To4()
+	if ip4 == nil || network.IP.To4() == nil {
+		return nil, fmt.Errorf("%s must be an IPv4 CIDR, got %q", field, value)
+	}
+	ones, bits := network.Mask.Size()
+	if bits != 32 || ones < 1 || ones > 32 {
+		return nil, fmt.Errorf("%s prefix length must be 1..32, got /%d", field, ones)
+	}
+	network.IP = append(net.IP(nil), ip4.Mask(network.Mask)...)
+	if ones == 0 {
+		return nil, fmt.Errorf("%s must not be the default route 0.0.0.0/0", field)
+	}
+	for _, forbidden := range forbiddenLANRanges() {
+		if CIDRsOverlap(network, forbidden) {
+			return nil, fmt.Errorf("%s %s overlaps reserved range %s", field, network.String(), forbidden.String())
+		}
+	}
+	return network, nil
+}
+
+// CIDRsOverlap reports whether two IPv4 networks overlap.
+func CIDRsOverlap(a, b *net.IPNet) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Contains(b.IP) || b.Contains(a.IP)
+}
+
+func forbiddenLANRanges() []*net.IPNet {
+	cidrs := []string{
+		"0.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+		"192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
+		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+		"224.0.0.0/4", "240.0.0.0/4",
+	}
+	ranges := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err == nil {
+			ranges = append(ranges, network)
+		}
+	}
+	return ranges
+}
+
+func (c *Config) validateLANRoutes(localKey ed25519.PublicKey, peerKeys map[string]string, checkPeerMembership bool) error {
+	if len(c.LANRoutes) > MaxLANRoutes {
+		return fmt.Errorf("lan_routes has %d entries; maximum is %d", len(c.LANRoutes), MaxLANRoutes)
+	}
+	localKeyHex := hex.EncodeToString(localKey)
+	protected := make([]net.IP, 0, len(c.Peers)+4)
+	if c.VirtualIP != "" {
+		if ip, err := ParseVirtualIPv4("virtual_ip", c.VirtualIP); err == nil {
+			protected = append(protected, ip)
+		}
+	}
+	for _, peer := range c.Peers {
+		if ip, err := ParseVirtualIPv4("peer virtual_ip", peer.VirtualIP); err == nil {
+			protected = append(protected, ip)
+		}
+	}
+	for _, endpoint := range []string{c.Control, c.Rendezvous, c.Relay} {
+		if endpoint == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			continue
+		}
+		if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil && ip.To4() != nil {
+			protected = append(protected, ip.To4())
+		}
+	}
+
+	type lanValidationNet struct {
+		network *net.IPNet
+		group   string
+	}
+	var networks []lanValidationNet
+	addNetwork := func(field string, network *net.IPNet, group string) error {
+		for _, ip := range protected {
+			if network.Contains(ip) {
+				return fmt.Errorf("%s %s overlaps local/peer/endpoint address %s", field, network.String(), ip)
+			}
+		}
+		for _, existing := range networks {
+			if !CIDRsOverlap(network, existing.network) {
+				continue
+			}
+			if existing.group == group {
+				if existing.network.String() == network.String() {
+					return fmt.Errorf("%s %s duplicates another LAN route for the same gateway", field, network.String())
+				}
+				continue
+			}
+			return fmt.Errorf("%s %s overlaps LAN route %s from another gateway", field, network.String(), existing.network.String())
+		}
+		networks = append(networks, lanValidationNet{network: network, group: group})
+		return nil
+	}
+
+	seenNames := make(map[string]string, len(c.LANRoutes))
+	for i := range c.LANRoutes {
+		route := &c.LANRoutes[i]
+		field := fmt.Sprintf("lan_routes[%d]", i)
+		route.Name = strings.TrimSpace(route.Name)
+		if err := ValidateName(field+".name", route.Name); err != nil {
+			return err
+		}
+		if previous, exists := seenNames[route.Name]; exists {
+			return fmt.Errorf("%s.name %q duplicates %s", field, route.Name, previous)
+		}
+		seenNames[route.Name] = field
+		network, err := ParseLANCIDR(field+".cidr", route.CIDR)
+		if err != nil {
+			return err
+		}
+		route.CIDR = network.String()
+		if err := addNetwork(field+".cidr", network, "local"); err != nil {
+			return err
+		}
+
+		if len(route.AllowedPeers) > MaxPeers {
+			return fmt.Errorf("%s.allowed_peers has %d entries; maximum is %d", field, len(route.AllowedPeers), MaxPeers)
+		}
+		seenPeers := make(map[string]string, len(route.AllowedPeers))
+		for j := range route.AllowedPeers {
+			peerField := fmt.Sprintf("%s.allowed_peers[%d]", field, j)
+			key, err := identity.ParsePublicKey(strings.TrimSpace(route.AllowedPeers[j]))
+			if err != nil {
+				return fmt.Errorf("%s: %w", peerField, err)
+			}
+			keyHex := hex.EncodeToString(key)
+			route.AllowedPeers[j] = keyHex
+			if keyHex == localKeyHex {
+				return fmt.Errorf("%s must not equal the local public key", peerField)
+			}
+			if previous, exists := seenPeers[keyHex]; exists {
+				return fmt.Errorf("%s duplicates %s", peerField, previous)
+			}
+			seenPeers[keyHex] = peerField
+			if checkPeerMembership {
+				if _, ok := peerKeys[keyHex]; !ok {
+					return fmt.Errorf("%s is not a configured peer", peerField)
+				}
+			}
+		}
+	}
+
+	// Static peer entries may carry local client routes to a remote gateway.
+	// In control mode peers are empty and these are populated by ApplyRoutes.
+	for i := range c.Peers {
+		peer := &c.Peers[i]
+		if len(peer.LANRoutes) > MaxLANRoutes {
+			return fmt.Errorf("peers[%d].lan_routes has %d entries; maximum is %d", i, len(peer.LANRoutes), MaxLANRoutes)
+		}
+		for j := range peer.LANRoutes {
+			field := fmt.Sprintf("peers[%d].lan_routes[%d]", i, j)
+			network, err := ParseLANCIDR(field, peer.LANRoutes[j])
+			if err != nil {
+				return err
+			}
+			peer.LANRoutes[j] = network.String()
+			if err := addNetwork(field, network, fmt.Sprintf("peer-%d", i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) validateControl(localKey ed25519.PublicKey) error {
 	c.Control = strings.TrimSpace(c.Control)
 	c.ControlKey = strings.TrimSpace(c.ControlKey)
@@ -482,6 +722,9 @@ func (c *Config) validateControl(localKey ed25519.PublicKey) error {
 		return errors.New("control mode requires rendezvous or relay for peer connectivity")
 	}
 	if err := c.validateServices(localKey, nil, false); err != nil {
+		return err
+	}
+	if err := c.validateLANRoutes(localKey, nil, false); err != nil {
 		return err
 	}
 	return nil

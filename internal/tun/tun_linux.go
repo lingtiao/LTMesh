@@ -46,6 +46,10 @@ func Open(cfg Config) (Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	lanRoutes, err := routeStrings(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.LocalIP == "" {
 		return nil, fmt.Errorf("local IP and peer IP are required")
 	}
@@ -86,6 +90,12 @@ func Open(cfg Config) (Device, error) {
 	}
 	for _, peerIP := range peerIPs {
 		route := peerIP + "/32"
+		if err := runIP("route", "replace", route, "dev", cfg.Name); err != nil {
+			return cleanup(err)
+		}
+		d.routes = append(d.routes, route)
+	}
+	for _, route := range lanRoutes {
 		if err := runIP("route", "replace", route, "dev", cfg.Name); err != nil {
 			return cleanup(err)
 		}

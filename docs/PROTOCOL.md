@@ -1,6 +1,6 @@
-# ltmesh P0/P1/P2A/P2B/P3A/P3B/P3C 线协议
+# ltmesh P0/P1/P2A/P2B/P3A/P3B/P3C/P3D 线协议
 
-P3C 不修改 P0/P1/P2A/P2B/P3A 的数据面/控制面线格式，也不修改 P3B 的 IPAM/租约/成员同步字段；ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷、rendezvous 协议、relay 控制协议、relay 帧和 E2E 记录层均保持不变。P3B 新增独立控制服务协议（ALPN `ltmesh-control/1`）和自动模式语义：节点认证后获取虚拟 IP 租约与已授权成员列表，再以同步结果启动 mesh。P3C 在同一控制服务协议版本内增加服务登记/发现消息（`publish_services`/`sync_services`），并在节点配置和共享 mesh 层增加服务定义与数据面 ACL；ACL 不改变线格式，只过滤进入 TUN 的 peer IPv4 包。P3A 增加了多 peer 语义：一个节点一个 TUN、多个 peer `/32`、共享 UDP socket/QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个支持多会话的 relay 连接。P2A 新增独立 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立 relay 控制协议、relay 帧和端到端加密记录层。
+P3D 不修改 P0/P1/P2A/P2B/P3A 的数据面/控制面线格式，也不修改 P3B IPAM/租约/成员同步字段；ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷、rendezvous 协议、relay 控制协议、relay 帧和 E2E 记录层均保持不变。P3B 新增独立控制服务协议（ALPN `ltmesh-control/1`）和自动模式语义：节点认证后获取虚拟 IP 租约与已授权成员列表，再以同步结果启动 mesh。P3C 在同一控制服务协议版本内增加服务登记/发现消息（`publish_services`/`sync_services`），并在节点配置和共享 mesh 层增加服务定义与数据面 ACL；ACL 不改变线格式，只过滤进入 TUN 的 peer IPv4 包。P3D 在同一控制协议版本内增加 LAN 路由登记/发现消息（`publish_routes`/`sync_routes`）、节点配置 `lan_interface`/`lan_routes`/peer `lan_routes`，以及最长前缀路由和网关 ACL；不改变 peer/relay/E2E 线格式。P3A 增加了多 peer 语义：一个节点一个 TUN、多个 peer `/32`、共享 UDP socket/QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个支持多会话的 relay 连接。P2A 新增独立 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立 relay 控制协议、relay 帧和端到端加密记录层。
 
 ## 1. 数据面传输
 
@@ -71,17 +71,17 @@ relay 路径不使用 QUIC datagram 承载 TUN 包；它使用 QUIC 双向流承
 8. 从 TUN 读到的 IPv4 包按目的地址精确查找 peer；命中进入该 peer 的发送队列，未命中丢弃并计数，不广播、不跨 peer。
 9. 一个 peer 断开、失败或发送阻塞只影响该 peer；其他 peer 继续。进程退出时清理所有 peer 链路、共享资源、TUN 和本进程创建的每 peer 路由。
 
-### 3.5 控制面自动模式（P3B/P3C）
+### 3.5 控制面自动模式（P3B/P3C/P3D）
 
-1. 节点加载 `--config` JSON；静态模式要求 `virtual_ip` + `peers`，自动模式要求 `control` + `control_key` + `network` 且 `peers` 必须为空；两者互斥，校验在连接控制服务/打开 TUN 之前完成。静态和自动模式都可配置 `services`（P3C）。
+1. 节点加载 `--config` JSON；静态模式要求 `virtual_ip` + `peers`，自动模式要求 `control` + `control_key` + `network` 且 `peers` 必须为空；两者互斥，校验在连接控制服务/打开 TUN 之前完成。静态和自动模式都可配置 `services`（P3C）及网关 `lan_interface`/`lan_routes`（P3D）。
 2. 自动模式使用独立 QUIC 连接连接控制服务，固定 `control_key`，提供节点自签 Ed25519 客户端证书；服务端从 TLS 连接状态取得节点公钥。
 3. 节点发送 `acquire`（带 `network` 和可选 `preferred_virtual_ip`）；服务端认证成员后返回租约（虚拟 IP、TTL、到期时间）和当前已授权且持有有效租约的完整成员列表（包括请求节点）。
 4. 客户端校验响应：版本/类型、network、本地公钥、租约 IP 合法、TTL/到期时间、成员公钥/名称/IP 唯一合法、成员数量上限、自己存在且 IP 与租约一致。然后排除自己、构造静态 peer 配置并再次执行 P3A 配置校验（包括 `services.allowed_peers` 必须属于同步 peer）；全部通过后才打开 TUN、共享 UDP socket/rendezvous/relay/peer 链路。
-5. 自动模式在打开 TUN 前发送 `publish_services` 提交本地完整服务列表（空列表也提交），随后尽力执行 `sync_services` 获取服务发现；发现失败只记录日志。静态模式不调用控制服务，直接使用本地 `services` 构建 ACL。
-6. 自动模式启动后，客户端按 `min(TTL/3, 30s)`（最低 100ms）发送 `renew`，扩展租约并刷新成员列表；每次响应都重复第 4 步的成员/IP 校验，并检查 virtual IP 未改变。每次成功续租后尽力刷新 `sync_services`，发现失败不影响续租。
-7. 控制连接关闭、续租失败、租约过期/被移除、响应非法或 virtual IP 变化时，客户端取消 mesh、关闭 TUN/路由/shared socket/所有 peer 链路并返回错误；不做自动重连。成员列表变化只记录“重启后生效”，不动态重建 peer 链路。
+5. 自动模式在打开 TUN 前发送 `publish_services` 提交本地完整服务列表（空列表也提交），随后尽力执行 `sync_services` 获取服务发现；发现失败只记录日志。P3D 在 TUN 前同样发送 `publish_routes` 提交网关 LAN 路由（空列表清理旧登记），然后执行 `sync_routes`（失败为启动失败）并通过 `ApplyRoutes` 合并授权路由、再次校验；启动时为同时启动的网关提供最多 2 秒的授权路由发现重试窗口。静态模式不调用控制服务，直接使用本地 `services`/`lan_routes` 和 peer `lan_routes` 构建 ACL/路由。
+6. 自动模式启动后，客户端按 `min(TTL/3, 30s)`（最低 100ms）发送 `renew`，扩展租约并刷新成员列表；每次响应都重复第 4 步的成员/IP 校验，并检查 virtual IP 未改变。每次成功续租后尽力刷新 `sync_services`，发现失败不影响续租；同时执行 `sync_routes`，路由发现失败或路由集合变化会使节点失败并清理。
+7. 控制连接关闭、续租失败、租约过期/被移除、路由集合变化、响应非法或 virtual IP 变化时，客户端取消 mesh、关闭 TUN/路由/shared socket/所有 peer 链路并返回错误；不做自动重连。成员列表变化只记录“重启后生效”，不动态重建 peer 链路；路由变化需重启后按新集合启动。
 8. 控制模式网络只有本地一个成员时，同步结果为 0 个 peer；节点可创建仅含本地虚拟 IP 的 TUN 并等待续租/成员变化，不建立 peer 链路。
-9. 数据面 ACL 在共享 mesh 层按本地服务和 peer 配置强制执行（见第 13.8 节）；控制面服务发现不是数据面授权，控制服务不可用/发现失败时 ACL 仍生效。
+9. 数据面 ACL（P3C）和 LAN 网关 ACL/转发（P3D，见第 13.10 节）在共享 mesh 层按本地服务和 peer 配置强制执行；控制面服务/路由发现不是数据面授权，控制服务不可用/发现失败时本地 ACL/网关策略仍生效。
 
 ## 4. Rendezvous 控制协议
 
@@ -447,7 +447,7 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 - relay 客户端支持同一节点连接上的多个并发会话，按 peer 公钥和 session ID 映射；服务端同一连接的控制流并发处理；不做跨节点路由或通用代理
 - Windows 侧 TUN 的创建需要管理员权限；`--print-key`、`ltmesh-server`、`ltmesh-relay`、`ltmesh-control` 不需要；Windows 防火墙不由本程序修改
 - relay 有注册/会话/帧/队列/速率/字节预算限制；未配置 relay 时，端口受限 NAT 后的双方仍会直连失败
-- 当前仍无账号/激活、自动断线重连、GUI、移动端、服务代理/用户态 TCP 栈、LAN 网关、跨节点路由；relay 不是通用 VPN 服务，控制服务也不转发数据。P3C 已提供服务发布/发现和数据面 ACL。
+- 当前仍无账号/激活、自动断线重连、GUI、移动端、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、跨节点路由；relay 不是通用 VPN 服务，控制服务也不转发数据。P3C 已提供服务发布/发现和数据面 ACL，P3D 已提供 LAN 网关/子网路由（Windows 网关未实现）。
 
 ## 12. 多 peer 配置模式（P3A）
 
@@ -490,13 +490,23 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
       "port": 5353,
       "allowed_peers": ["<B 公钥>"]
     }
+  ],
+  "lan_interface": "lan0",
+  "lan_routes": [
+    {
+      "name": "office-lan",
+      "cidr": "192.168.2.0/24",
+      "allowed_peers": ["<B 公钥>"],
+      "masquerade": true
+    }
   ]
 }
 ```
 
-- 节点级字段：`name`、`virtual_ip`、`tun`、`mtu`、`udp_listen`、`rendezvous`/`server_key`、`relay`/`relay_key`、`rendezvous_wait`、`punch_timeout`、`relay_wait`、`force_relay`。
-- peer 字段：`name`、`public_key`、`virtual_ip`、可选 `relay`（布尔覆盖）和 `force_relay`。
+- 节点级字段：`name`、`virtual_ip`、`tun`、`mtu`、`udp_listen`、`rendezvous`/`server_key`、`relay`/`relay_key`、`rendezvous_wait`、`punch_timeout`、`relay_wait`、`force_relay`、`lan_interface`。
+- peer 字段：`name`、`public_key`、`virtual_ip`、可选 `relay`（布尔覆盖）、`force_relay` 和静态客户端本地 `lan_routes`（该 gateway peer 后面允许安装的 LAN CIDR 数组）。
 - `services` 字段（可选，P3C）：每项 `name`、`protocol`（`tcp`/`udp`）、`port`（1..65535）、`allowed_peers`（显式 peer 公钥数组，默认空）。服务属于当前节点；服务名称和 `protocol+port` 在节点内唯一（`tcp` 与 `udp` 同端口可共存）；最多 16 项，`allowed_peers` 最多 64 项、不能重复、不能包含本地公钥，静态模式必须属于本地 `peers`，自动模式在同步 peer 列表后校验。
+- `lan_interface`/`lan_routes` 字段（可选，P3D，网关）：`lan_interface` 是真实本机接口名；`lan_routes` 每项 `name`、`cidr`（IPv4 `/1`..`/32`，禁止默认/保留范围）、`allowed_peers`（显式 peer 公钥数组，默认空）、`masquerade`（布尔）。最多 16 条/节点、每路由 64 个 allowed peer、每网络 256 条；同一网关重复 CIDR 拒绝、嵌套 CIDR 允许；不同网关重叠 CIDR 在控制面/静态 peer 路由校验中拒绝；CIDR 不能包含本地/peer 虚拟 IP 或 control/rendezvous/relay 端点地址。
 - 时长接受 Go duration 字符串（如 `"30s"`）或整数秒；省略/0 使用默认值（rendezvous_wait 30s、punch_timeout 20s、relay_wait 30s）。
 - 默认：tun=`ltmesh0`、mtu=1200、udp_listen=`0.0.0.0:0`。
 - `rendezvous`/`server_key` 必须成对；`relay`/`relay_key` 必须成对。`force_relay`、peer `relay: true` 或 peer `force_relay: true` 需要节点级 relay；没有 rendezvous 时 peer 必须允许 relay。
@@ -505,12 +515,12 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 
 ### 12.2 多 peer 数据面语义
 
-- 节点只创建一个 TUN；本地虚拟 IP 一个；每个 peer 一个 `/32` host route（Linux）或非持久 IP Helper 路由（Windows）。
-- 从 TUN 读到的 IPv4 包按目的 IPv4 精确查找 peer；命中进入该 peer 的独立发送队列；未知目的地址丢弃并计数，不广播、不跨 peer 发送。
+- 节点只创建一个 TUN；本地虚拟 IP 一个；每个 peer 一个 `/32` host route（Linux）或非持久 IP Helper 路由（Windows）；客户端可为 gateway peer 安装授权 LAN CIDR 前缀路由（Linux `ip route replace <cidr> dev <tun>`；Windows IP Helper 前缀路由），不安装 `0.0.0.0/0`。
+- 从 TUN 读到的 IPv4 包按目的 IPv4 在 `{peer /32, authorized LAN CIDR}` 路由表中按最长前缀匹配；命中进入对应 gateway/peer 的独立发送队列；无匹配丢弃并计数，不广播、不跨 peer 发送，不默认发往任一 peer。
 - 每个 peer 收到的包在写入 TUN 前经过共享 ACL（P3C）：源/目标虚拟 IP 检查、ICMPv4 Echo、已发布服务端口和 peer 授权检查、分片/其他协议默认拒绝、有界 TCP/UDP 返回状态；未授权包不写入 TUN，不广播、不跨 peer 转发。
 - 每个 peer 收到的包写入同一个 TUN；TUN 写路径使用有界队列；每个 peer 的发送队列、probe 事件、候选表、链路、统计和清理独立。
 - 一个 peer 断开、失败、超时或发送阻塞只影响该 peer；其他 peer 继续。
-- 进程退出时关闭所有 peer 链路、relay 多会话、rendezvous、共享 socket、多 peer listener 和 TUN，并删除本进程创建的每 peer 路由。
+- 进程退出时关闭所有 peer 链路、relay 多会话、rendezvous、共享 socket、多 peer listener、LAN 网关规则和 TUN，并删除本进程创建的每 peer `/32` 路由和 LAN 前缀路由。
 
 ### 12.3 共享资源与映射
 
@@ -525,16 +535,16 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 - 单 peer `--listen`/`--connect`、`--rendezvous`、`--relay`/`--force-relay` 的线格式和行为保持不变。
 - `--config` 与单 peer flag 互斥；`--print-key` 优先且不需要 TUN/读取配置；`--wintun-dll` 仍通过 CLI 提供。
 - 本节描述静态多 peer 模式（`virtual_ip` 与 `peers` 必填）。自动虚拟 IP/成员同步模式使用 `control`/`control_key`/`network`，`peers` 必须省略，`virtual_ip` 可省略或作为 preferred 兼容写法；完整协议见第 13 节。
-- 多 peer 模式不做账号、服务代理/用户态 TCP 栈、LAN 网关、GUI、移动端、断线重连或跨节点路由。
+- 多 peer 模式不做账号、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、GUI、移动端、断线重连或跨节点路由；Windows 不做 LAN 网关 IPv4 forwarding/NAT。
 
-## 13. 控制服务协议（P3B/P3C）
+## 13. 控制服务协议（P3B/P3C/P3D）
 
 ### 13.1 传输与认证
 
 - 独立 UDP 端口（默认 7780），QUIC，ALPN `ltmesh-control/1`（与 `ltmesh/0`、`ltmesh-rendezvous/1`、`ltmesh-relay/1` 不同）。
 - 服务端使用自己的 Ed25519 身份（`--identity`）自签 TLS 1.3 证书；客户端通过配置 `control_key` 固定服务端公钥。
 - 客户端必须提供自签 Ed25519 客户端证书；服务端验证证书自签名和有效期，并从 TLS 连接状态取得节点公钥。控制消息中的 `public_key` 是服务端回显的认证结果，客户端不得用请求中的自报 ID 代替 TLS 身份。
-- 不启用 QUIC datagram；控制请求/响应和状态都通过 QUIC 双向流承载。控制服务不转发 TUN、relay 或 E2E 数据。
+- 不启用 QUIC datagram；控制请求/响应和状态都通过 QUIC 双向流承载。控制服务不转发 TUN、relay、E2E 或 LAN 数据。
 - 客户端控制连接与 mesh 的共享 UDP socket/rendezvous/relay 连接分离；控制面失败不能复用旧 IP 或空 IP 打开 TUN。
 - 控制连接 QUIC handshake idle timeout 默认 20 秒，idle timeout 30 秒；客户端请求总超时 15 秒。服务端控制请求流读写 deadline 各 10 秒。
 
@@ -547,10 +557,12 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 请求字段：
 
 ```text
-version(1) | type("acquire"|"renew"|"sync"|"publish_services"|"sync_services")
+version(1) | type("acquire"|"renew"|"sync"|"publish_services"|"sync_services"|"publish_routes"|"sync_routes")
 | network(string) | preferred_virtual_ip(string，仅 acquire 可选)
-| owner_public_key(string，仅 publish_services 可选；为空或等于 TLS 身份)
+| owner_public_key(string，仅发布请求可选；为空或等于 TLS 身份)
+| lan_interface(string，仅 publish_routes；空列表时忽略)
 | services[]（仅 publish_services；完整替换列表）
+| routes[]（仅 publish_routes；完整替换列表）
 ```
 
 成功响应字段：
@@ -560,6 +572,7 @@ version=1 | type | ok=true | network | public_key
 | virtual_ip（acquire/renew）| lease_ttl_seconds（acquire/renew）
 | lease_expires_at（Unix 秒，acquire/renew）| members[]
 | services[]（仅 sync_services 的发现视图）
+| routes[]（仅 sync_routes 的发现视图）
 ```
 
 错误响应字段：
@@ -583,12 +596,24 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
 | allowed_peers[]（仅 publish 请求/状态；sync_services 响应省略）
 ```
 
+路由项：
+
+```text
+owner_public_key(64 位小写十六进制；publish 请求可空/校验，
+  sync_routes 响应为 owner)
+| name | cidr(IPv4 /1../32，规范化为网络地址)
+| allowed_peers[]（仅 publish 请求/状态；sync_routes 响应省略）
+| masquerade(布尔；状态/发现可含)
+```
+
 - `acquire`：`preferred_virtual_ip` 仅作新分配请求；已有有效租约时保持原 IP。响应包含请求节点自己的租约和当前所有已授权且持有有效租约的成员（包含请求节点）。
 - `renew`：只对已有有效租约（未过期且成员仍授权）延长 TTL；租约不存在/过期返回 `lease_expired`，成员不属于网络返回 `unauthorized_member`；成功响应包含新的到期时间和成员列表。
 - `sync`：要求认证成员；返回当前已授权且持有有效租约的成员列表，不延长租约。租约已过期但仍为成员时，`sync` 不返回该成员自己（如无有效租约），但不会授予新 IP。
 - `publish_services`：要求认证成员；owner 由 TLS 身份决定，提交列表整体替换该 owner 的全部服务，空列表撤销全部；`owner_public_key` 非空且不等于认证身份返回 `forbidden`。服务名/`protocol+port` 重复、非法 protocol/port、allowed peer 不在网络成员或为 owner、超过每节点/每网络上限时返回错误且不修改旧列表。
 - `sync_services`：要求认证成员；返回调用者拥有的服务和 `allowed_peers` 包含调用者的服务；响应只包含 owner/name/protocol/port，不包含 `allowed_peers`。未授权成员不能调用；未获授权的 peer 不会收到该服务项。
-- 服务端不信任请求中的任何自称节点标识；成员资格完全由 TLS 公钥和网络配置决定，owner 完全由 TLS 公钥决定，请求只能通过 `preferred_virtual_ip` 提出新分配偏好，不能要求任意虚拟 IP 或修改其他节点服务。
+- `publish_routes`：要求认证成员；owner 由 TLS 身份决定，提交列表整体替换该 owner 的逻辑 LAN 路由；空列表撤销全部，`owner_public_key` 不匹配返回 `forbidden`。`lan_interface` 必须是 1..15 字符、非回环的合法接口名；`cidr` 必须是 IPv4 `/1`..`/32` 且禁止默认/保留范围；`allowed_peers` 只能包含网络成员且不能含 owner。同一 owner 重复 CIDR、与另一 gateway/NW CIDR 重叠、超限返回错误且不修改旧列表；同一 owner 嵌套 CIDR 允许。
+- `sync_routes`：要求认证成员；返回调用者拥有的路由和 `allowed_peers` 包含调用者的路由；响应包含 owner/name/cidr/masquerade，不包含 `allowed_peers` 或 `lan_interface`。未授权成员不能调用；未获授权 peer 不会收到该路由。
+- 服务端不信任请求中的任何自称节点标识；成员资格完全由 TLS 公钥和网络配置决定，owner 完全由 TLS 公钥决定，请求只能通过 `preferred_virtual_ip` 提出新分配偏好，不能要求任意虚拟 IP、修改其他节点服务或路由。
 
 ### 13.3 错误码
 
@@ -605,6 +630,9 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
 | `forbidden` | 发布请求的 `owner_public_key` 与 TLS 认证身份不一致 |
 | `invalid_service` | 服务名/protocol/port/重复项/格式非法 |
 | `too_many_services` | 超过每节点 16 个或每网络 256 个服务上限 |
+| `invalid_route` | 路由名/CIDR/接口/重复项/格式/保留地址非法 |
+| `too_many_routes` | 超过每网关 16 条或每网络 256 条 LAN 路由上限 |
+| `route_conflict` | CIDR 与同网关已有路由重复、与其他网关/控制网络 CIDR 重叠或包含保留范围 |
 | `unauthorized_peer` | `allowed_peers` 包含非网络成员或 owner 自身 |
 | `internal_error` | 服务端内部/持久化错误；不泄漏详细信息 |
 
@@ -612,12 +640,12 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
 
 - 服务端配置文件 `control.json`：`lease_ttl_seconds`（默认 300，1..86400）和 `networks[]`。每个网络包含唯一的 `id`（ASCII 字母数字/`._-`，最多 64）、`name`、IPv4 `cidr`（`/8`../`30`）、`pool_start`/`pool_end`、`reserved[]`、显式 `members[]`。
 - 地址池必须在 CIDR 内、排除网络地址/广播地址/保留地址，地址数量不超过 65536；保留地址数不超过 1024；每网络成员不超过 64（含请求节点）；服务端网络数不超过 64。成员名称/公钥唯一；网络 ID 唯一。同一公钥可以出现在多个网络配置中，各自使用独立地址池和租约；单个 `ltmeshd` 进程只选择一个 network。
-- 状态文件（默认 `control-state.json`，`--state` 指定）保存版本、网络、每个成员公钥的 `{name, virtual_ip, expires_at}` 和每个 owner 公钥的服务列表 `{name, protocol, port, allowed_peers}`。状态文件只包含公钥/租约/IP/服务元数据，不包含私钥、E2E 密钥或明文流量；原子写入、临时文件同目录、0600 权限（平台支持时）。
+- 状态文件（默认 `control-state.json`，`--state` 指定）保存版本、网络、每个成员公钥的 `{name, virtual_ip, expires_at}`、每个 owner 公钥的服务列表 `{name, protocol, port, allowed_peers}`，以及每个 gateway 的 `{lan_interface, routes[{name, cidr, allowed_peers, masquerade}]}`。状态文件只包含公钥/租约/IP/服务/路由元数据，不包含私钥、E2E 密钥或明文流量；原子写入、临时文件同目录、0600 权限（平台支持时）。
 - 启动/重载时按当前配置对状态做对账：仅保留仍授权、未过期、属于当前地址池且未保留/未冲突的租约；其余撤销；对仍授权但无有效租约的成员按地址池顺序预分配一个 IP（同样带 TTL）。预分配保证第一个启动的节点即可同步到全部成员；地址池不够时未分配的成员在 `acquire` 时得到 `pool_exhausted`。
 - `acquire` 在成员互斥锁下分配/续租：有有效租约则原 IP 续租；否则优先使用合法、空闲、未保留的 `preferred_virtual_ip`，否则选择最小可用地址；无地址返回 `pool_exhausted`。`renew` 必须找到有效租约，否则返回 `lease_expired`。过期租约由清理循环和请求路径回收；服务器重启后由状态文件恢复有效租约。
 - 节点退出时停止续租、不主动释放租约；租约在 TTL 到期后回收。因此租约有效期内客户端重启可重新获得同一 IP，过期/移除后 IP 可被重新分配。
-- 成员移除（配置重载或服务重启）：删除其租约并释放 IP；其后续 `acquire`/`renew`/`sync` 返回 `unauthorized_member`，成员列表和状态文件都不再包含该公钥。成员移除同时从其他服务 `allowed_peers` 中过滤该公钥；owner 被移除时其服务从状态和发现中删除。
-- 服务 owner 控制连接断开/重启不会自动删除持久化的服务元数据；owner 重启后启动时重新发布完整列表（空列表也会提交），覆盖旧服务。控制服务重启加载状态后继续按当前成员过滤服务；已撤销服务/授权不会从旧状态中恢复。
+- 成员移除（配置重载或服务重启）：删除其租约并释放 IP；其后续 `acquire`/`renew`/`sync` 返回 `unauthorized_member`，成员列表和状态文件都不再包含该公钥。成员移除同时从其他服务/路由的 `allowed_peers` 中过滤该公钥；服务/路由 owner 被移除时其全部服务/路由从状态和发现中删除。
+- 服务/路由 owner 控制连接断开/重启不会自动删除持久化元数据；owner 重启后启动时重新发布完整列表（空列表也会提交），覆盖旧服务/路由。控制服务重启加载状态后继续按当前成员/重叠规则过滤；已撤销服务/路由/授权不会从旧状态中恢复。
 - 成员移除的最低链路策略：控制服务不主动发送断链命令，不强制拆除已建立的 peer/relay 链路；被移除节点在续租或控制连接断开时自行清理 TUN/链路，运行中的其他节点在重启/应用新 peer 列表前可能保留旧成员条目。需要立即隔离时将移除成员节点停止并重启相关 peer 节点。新进程或重启后的节点因控制面拒绝而无法获得 IP/TUN 或新 peer 授权。
 
 ### 13.5 客户端自动配置与续租
@@ -645,6 +673,15 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
       "port": 8080,
       "allowed_peers": ["<SYNCED_PEER_PUBLIC_KEY>"]
     }
+  ],
+  "lan_interface": "lan0",
+  "lan_routes": [
+    {
+      "name": "office",
+      "cidr": "192.168.2.0/24",
+      "allowed_peers": ["<SYNCED_PEER_PUBLIC_KEY>"],
+      "masquerade": true
+    }
   ]
 }
 ```
@@ -652,16 +689,17 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
 - 自动模式要求 `control`、`control_key`、`network` 成组；`peers` 必须省略；`virtual_ip` 可省略，若提供则作为 preferred 兼容写法，不能与 `preferred_virtual_ip` 同时设置；必须有 rendezvous 或 relay（控制模式本身不提供直连/relay 数据通道）。
 - 自动模式与静态模式互斥；静态模式仍要求 `virtual_ip` 和 `peers`，不能带 control 字段或 `preferred_virtual_ip`。`--config` 与单 peer CLI 互斥的规则保持不变；`--print-key` 仍不需要控制服务/TUN。
 - `services` 在两种模式都支持：静态模式校验 `allowed_peers` 均属于本地 `peers`；自动模式先做基本格式/重复/服务数量校验，控制面同步出成员并转换为有效 peer 配置后再校验 allowed peer 成员关系。任一校验失败都在打开 TUN 前失败。
+- `lan_routes`（网关）在两种模式都支持：`lan_interface` 与 `lan_routes` 同时出现/省略；静态模式校验 allowed peer 成员关系；自动模式先做格式/范围/重叠校验，控制面同步后再次校验；Linux 网关在 TUN 前验证真实接口/路由/工具，Windows 网关在 TUN 前明确失败。客户端静态模式可在 `peers[i].lan_routes` 声明授权 LAN CIDR；自动模式由 `SyncRoutes` 填充。
 - 客户端先 `acquire` 再做完整响应/成员列表校验，并转成有效静态 peer 配置后重新校验，之后才打开 TUN。校验包括：成员公钥/名称/IP 唯一、IP 合法、成员数/peer 数上限、自己出现在成员列表且 virtual IP 与租约一致、不包含本地 IP 为 peer、节点级 relay/force 规则、服务字段和 allowed peer 成员关系。
-- 自动模式在打开 TUN 前调用 `publish_services` 提交本地完整服务列表（空列表也提交，以清除旧登记），随后尽力调用 `sync_services` 获取服务发现；发现失败只记录日志，不阻止 TUN/ACL 启动。静态模式不调用控制服务。
-- 客户端按 `min(lease_ttl/3, 30s)`（最低 100ms）发送 `renew`；每次响应重新校验。每次成功续租后尽力调用 `sync_services` 刷新服务发现，发现失败不使续租失败。`virtual_ip` 改变、`lease_expired`、`unauthorized_member`、控制连接关闭或请求失败都会终止 control loop、取消 mesh、清理 TUN/路由/shared socket/所有 peer 链路并返回错误；不自动重连。服务发现变化只记录元数据变化，不动态修改本地 ACL 或服务发布。
+- 自动模式在打开 TUN 前调用 `publish_services` 提交本地完整服务列表（空列表也提交，以清除旧登记），随后尽力调用 `sync_services` 获取服务发现；发现失败只记录日志，不阻止 TUN/ACL 启动。P3D 同样在 TUN 前调用 `publish_routes` 提交网关 LAN 路由（空列表清理旧登记），随后调用 `sync_routes`（发现失败为启动失败），通过 `ApplyRoutes` 合并授权路由并再次校验；启动时为同时启动的网关提供最多 2 秒的授权路由发现重试窗口，仍无路由则继续。静态模式不调用控制服务。
+- 客户端按 `min(lease_ttl/3, 30s)`（最低 100ms）发送 `renew`；每次响应重新校验。每次成功续租后尽力调用 `sync_services` 刷新服务发现，发现失败不使续租失败；同时调用 `sync_routes`，发现失败或路由集合变化（新增/删除/修改）终止 control loop 并清理节点，要求重启应用新路由集合。`virtual_ip` 改变、`lease_expired`、`unauthorized_member`、控制连接关闭或请求失败都会终止 control loop、取消 mesh、清理 TUN/路由/shared socket/所有 peer 链路并返回错误；不自动重连。服务发现变化只记录元数据变化，不动态修改本地 ACL 或服务发布。
 - 自动模式 peer 列表在进程启动时应用；运行中成员列表变化只记录重启提示；已存在 peer 链路只由数据面状态机维护。控制模式网络只有本地成员时允许 0 个 peer 的本地 TUN，不启动共享 UDP socket/peer listener。
-- 一个 `ltmeshd` 进程只加入一个 network；服务端多网络之间通过 `network` 字段、成员表、地址池和服务表隔离，不提供跨网络路由。
+- 一个 `ltmeshd` 进程只加入一个 network；服务端多网络之间通过 `network` 字段、成员表、地址池、服务表和路由表隔离，不提供跨网络路由。
 
 ### 13.6 上限与安全边界
 
-- 限制：控制网络数 64；每网络成员数 64；地址池大小 65536；保留地址 1024；每节点服务数 16；每服务 allowed_peers 64；每网络服务数 256；请求 128 KiB；响应 256 KiB；单控制连接入站流 32 条；状态文件读取/写入路径限制与严格 JSON 校验。
-- 控制服务只做成员授权、IPAM、peer 同步和服务元数据登记/发现；不转发 TUN/relay/服务流量，不是开放代理，不接受未授权节点请求；控制日志不记录私钥、会话密钥或载荷。服务发现不返回 allowed_peers，且未授权成员不能查询；发现元数据不授予数据面访问能力。
+- 限制：控制网络数 64；每网络成员数 64；地址池大小 65536；保留地址 1024；每节点服务数 16；每服务 allowed_peers 64；每网络服务数 256；每网关 LAN 路由数 16；每路由 allowed_peers 64；每网络 LAN 路由数 256；请求 128 KiB；响应 256 KiB；单控制连接入站流 32 条；状态文件读取/写入路径限制与严格 JSON 校验。
+- 控制服务只做成员授权、IPAM、peer 同步、服务/路由元数据登记和发现；不转发 TUN/relay/服务/LAN 流量，不是开放代理，不接受未授权节点请求；控制日志不记录私钥、会话密钥或载荷。服务/路由发现不返回 allowed_peers（路由也不返回 lan_interface），且未授权成员不能查询；发现元数据不授予数据面访问能力。
 - 控制响应中的成员是唯一授权 peer 来源；静态/自动配置互斥并由 P3A 再次验证，自动模式不会因为控制面可达而信任任意公钥。服务 ACL 始终由节点本地配置构造，不能由控制面响应绕过。
 
 ### 13.7 服务登记与发现（P3C）
@@ -685,3 +723,18 @@ owner_public_key(64 位小写十六进制；publish 请求可空且服务端忽�
 - 状态表：最多 4096 项；TCP 超时 2 分钟，UDP 超时 30 秒；每 10 秒机会式清理过期项，表满时先清理过期项；表满时新 TCP 状态/返回状态或出站状态创建失败按 fail closed 丢弃。状态表有互斥锁，支持并发/race，无无限增长。
 - 撤销：节点重启/配置重载后 ACL 按新服务/peer 配置重建，撤销的 peer/服务不能建立新连接；运行中已建立 TCP 连接的后续包仍检查当前服务/peer 授权，不能绕过。控制服务不可用/发现失败不影响本地 ACL；静态模式 ACL 独立生效。
 - 日志：只记录 peer 名称、丢弃原因、协议、源/目标端口和计数；前 5 次和每 1000 次限速输出，不记录私钥、会话密钥、载荷或明文应用数据。
+
+### 13.9 LAN 路由登记与发现（P3D）
+
+- 网关通过 `publish_routes` 提交完整 LAN 路由列表和 `lan_interface`；owner 完全由 TLS 身份决定，`owner_public_key` 非空且不匹配返回 `forbidden`。空列表撤销该 owner 全部路由；非法/超限/冲突提交不修改旧列表。
+- 服务端校验：`lan_interface` 1..15 字符、非回环；`cidr` 为 IPv4 `/1`..`/32`、规范化为网络地址、禁止 `0.0.0.0/0` 和回环/链路本地/组播/CGNAT/文档/保留范围；`allowed_peers` 只能包含当前网络成员、不能含 owner、不能重复；同一网关重复 CIDR 拒绝、嵌套 CIDR 允许；不同网关之间及与控制网络 CIDR 重叠拒绝；每网关 16 条/每网络 256 条。
+- 状态持久化 `network -> gateway owner -> {lan_interface, routes[{name,cidr,allowed_peers,masquerade}]}`；重启/重载按当前成员过滤 allowed peers、删除被移除 owner、丢弃非法/冲突路由；原子写入、0600、不含私钥/会话密钥/流量。owner 控制连接断开/重启不自动删除持久化元数据；owner 重启后重新发布完整列表（空列表也提交）覆盖旧路由。
+- `sync_routes` 调用者必须是网络成员；只返回 owner 或 `allowed_peers` 包含调用者的路由，响应只含 owner/name/cidr/masquerade，不含 allowed_peers 或 lan_interface；未授权 peer 不会收到该路由元数据。发现不授予数据面访问权；数据面 ACL/网关转发是最终强制点。
+
+### 13.10 LAN 网关 ACL、客户端路由与转发（P3D）
+
+- 客户端路由：自动模式从 `sync_routes` 返回的授权路由中排除本地 owner，按 owner 匹配 peer 并合并到 peer `lan_routes`，重新校验后安装为 TUN 前缀路由；静态模式使用 peer 本地 `lan_routes`。路由表包含 peer `/32` 与授权 LAN CIDR，按最长前缀匹配；无匹配丢弃，不广播、不默认发送到某个 peer；`0.0.0.0/0` 在配置/控制面/TUN 路由层均被拒绝，不覆盖系统默认路由。路由由进程记录，退出/失败只删自己的项（Linux `ip route del`，Windows `DeleteIpForwardEntry2`）。
+- 网关入站 ACL：源 IPv4 必须等于 peer 虚拟 IP；目标为本节点虚拟 IP 时按 P3C 本地 ICMP/服务 ACL；目标属于本网关发布且该 peer 有授权的 LAN CIDR 时，允许 TCP/UDP/ICMP Echo（LAN 级授权，不做 LAN 内端口过滤）；未授权 peer、未授权/未发布 CIDR、其他目标、其他协议、分片/畸形包丢弃；不允许转发到 0.0.0.0/0、overlay、WAN 或其他未发布 LAN。
+- 客户端 LAN 入站 ACL：源可为该 gateway peer 的虚拟 IP，或该 peer 有授权的 LAN CIDR 内地址；目标必须是本地虚拟 IP；LAN 源返回包必须匹配本机有界 outbound flow（TCP/UDP 使用实际远端目的 IP + 本地/远端端口，ICMP Echo 使用 id/seq）；无 outbound 状态、未授权 gateway/LAN CIDR、跨 gateway link 的 LAN 源包丢弃。P3C 的服务访问、ICMP Echo 和对 peer 服务主动访问返回保持兼容。
+- Linux 网关转发/NAT：网关 TUN 收到的授权 peer→LAN 包写入 TUN，由内核按 LAN 路由从 `lan_interface` 转发；返回包按目的 peer `/32` 路由到 TUN 并发回。仅对配置 route/接口安装 `LTM3D-F...` FORWARD 链和（masquerade=true 时）`LTM3D-N...` NAT 链；链规则只匹配授权 peer 源、LAN CIDR、出接口和 TUN/入接口；`MASQUERADE` 仅匹配授权 peer 源/指定 LAN CIDR/出 `lan_interface`；对已配置 peer 的 TUN 来源未匹配流量 DROP 兜底；必要时把 `ip_forward` 从 0 设 1，退出恢复；退出/失败删除本进程跳转/链并恢复，不 flush 用户规则、不改默认路由、不删除用户已有规则；命令通过参数数组执行，失败明确报错并回滚；缺 `iptables`/接口/路由时启动失败。
+- Windows：客户端支持 LAN 前缀路由安装和共享 ACL；Windows 网关 IPv4 forwarding/NAT 未实现，配置 `lan_routes` 在打开 TUN 前明确失败。真实 Windows↔Linux LAN 路由/网关 TUN 联调需要管理员权限和用户提供的 `wintun.dll`。

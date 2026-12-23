@@ -28,6 +28,8 @@ const (
 	MaxReserved = 1024
 	// MaxNetworkServices bounds registered services across all owners in one network.
 	MaxNetworkServices = 256
+	// MaxNetworkRoutes bounds registered LAN routes across all gateways in one network.
+	MaxNetworkRoutes = 256
 
 	maxRequestBytes  = 128 << 10
 	maxResponseBytes = 256 << 10
@@ -41,6 +43,8 @@ const (
 	TypeSync            = "sync"
 	TypePublishServices = "publish_services"
 	TypeSyncServices    = "sync_services"
+	TypePublishRoutes   = "publish_routes"
+	TypeSyncRoutes      = "sync_routes"
 )
 
 const (
@@ -55,6 +59,9 @@ const (
 	ErrorForbidden          = "forbidden"
 	ErrorInvalidService     = "invalid_service"
 	ErrorTooManyServices    = "too_many_services"
+	ErrorInvalidRoute       = "invalid_route"
+	ErrorTooManyRoutes      = "too_many_routes"
+	ErrorRouteConflict      = "route_conflict"
 	ErrorUnauthorizedPeer   = "unauthorized_peer"
 	ErrorInternal           = "internal_error"
 )
@@ -78,6 +85,16 @@ type Service struct {
 	AllowedPeers   []string `json:"allowed_peers,omitempty"`
 }
 
+// Route is one gateway-published LAN subnet. Owner and LAN interface are
+// derived from authenticated publication state; discovery omits AllowedPeers.
+type Route struct {
+	OwnerPublicKey string   `json:"owner_public_key,omitempty"`
+	Name           string   `json:"name"`
+	CIDR           string   `json:"cidr"`
+	AllowedPeers   []string `json:"allowed_peers,omitempty"`
+	Masquerade     bool     `json:"masquerade,omitempty"`
+}
+
 // Lease is a client's assigned virtual IP and lease window.
 type Lease struct {
 	Network   string
@@ -99,7 +116,9 @@ type Message struct {
 	LeaseExpiresAt     int64     `json:"lease_expires_at,omitempty"`
 	Members            []Member  `json:"members,omitempty"`
 	OwnerPublicKey     string    `json:"owner_public_key,omitempty"`
+	LANInterface       string    `json:"lan_interface,omitempty"`
 	Services           []Service `json:"services,omitempty"`
+	Routes             []Route   `json:"routes,omitempty"`
 	OK                 bool      `json:"ok,omitempty"`
 	ErrorCode          string    `json:"error_code,omitempty"`
 	Error              string    `json:"error,omitempty"`

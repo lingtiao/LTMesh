@@ -22,12 +22,18 @@ const (
 	maxMTU            = 65535
 )
 
+type windowsPrefixRoute struct {
+	ip        net.IP
+	prefixLen int
+}
+
 type windowsConfig struct {
-	name    string
-	localIP net.IP
-	peerIP  net.IP
-	peerIPs []net.IP
-	mtu     int
+	name      string
+	localIP   net.IP
+	peerIP    net.IP
+	peerIPs   []net.IP
+	lanRoutes []windowsPrefixRoute
+	mtu       int
 }
 
 type windowsDevice struct {
@@ -42,7 +48,7 @@ type windowsDevice struct {
 	luid    uint64
 
 	addressAdded bool
-	routesAdded  []net.IP
+	routesAdded  []windowsPrefixRoute
 
 	driverVersion uint32
 
@@ -100,10 +106,16 @@ func Open(cfg Config) (Device, error) {
 	}
 	d.addressAdded = true
 	for _, peerIP := range c.peerIPs {
-		if err := addPeerRoute(luid, peerIP); err != nil {
+		if err := addPrefixRoute(luid, peerIP, 32); err != nil {
 			return fail(err)
 		}
-		d.routesAdded = append(d.routesAdded, append(net.IP(nil), peerIP...))
+		d.routesAdded = append(d.routesAdded, windowsPrefixRoute{ip: append(net.IP(nil), peerIP...), prefixLen: 32})
+	}
+	for _, route := range c.lanRoutes {
+		if err := addPrefixRoute(luid, route.ip, route.prefixLen); err != nil {
+			return fail(err)
+		}
+		d.routesAdded = append(d.routesAdded, windowsPrefixRoute{ip: append(net.IP(nil), route.ip...), prefixLen: route.prefixLen})
 	}
 
 	session, err := adapter.StartSession(wintun.DefaultSessionCapacity)
@@ -164,8 +176,8 @@ func (d *windowsDevice) Close() error {
 				errs = append(errs, fmt.Errorf("close Wintun session: %w", err))
 			}
 		}
-		for _, peerIP := range d.routesAdded {
-			if err := deletePeerRoute(d.luid, peerIP); err != nil {
+		for _, route := range d.routesAdded {
+			if err := deletePrefixRoute(d.luid, route.ip, route.prefixLen); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -240,11 +252,28 @@ func normalizeWindowsConfig(cfg Config) (windowsConfig, error) {
 	if len(peerIPs) == 0 && !cfg.AllowNoPeers {
 		return windowsConfig{}, errors.New("--peer-ip is required")
 	}
+	routeTexts, err := routeStrings(cfg)
+	if err != nil {
+		return windowsConfig{}, err
+	}
+	lanRoutes := make([]windowsPrefixRoute, 0, len(routeTexts))
+	for _, routeText := range routeTexts {
+		_, network, err := net.ParseCIDR(routeText)
+		if err != nil {
+			return windowsConfig{}, fmt.Errorf("route %q: %w", routeText, err)
+		}
+		ip4 := network.IP.To4()
+		ones, _ := network.Mask.Size()
+		if ip4 == nil || ones < 1 || ones > 32 {
+			return windowsConfig{}, fmt.Errorf("route %q is not a unicast IPv4 prefix", routeText)
+		}
+		lanRoutes = append(lanRoutes, windowsPrefixRoute{ip: append(net.IP(nil), ip4...), prefixLen: ones})
+	}
 	var firstPeer net.IP
 	if len(peerIPs) > 0 {
 		firstPeer = peerIPs[0]
 	}
-	return windowsConfig{name: name, localIP: localIP, peerIP: firstPeer, peerIPs: peerIPs, mtu: mtu}, nil
+	return windowsConfig{name: name, localIP: localIP, peerIP: firstPeer, peerIPs: peerIPs, lanRoutes: lanRoutes, mtu: mtu}, nil
 }
 
 func parseVirtualIPv4(field, value string) (net.IP, error) {

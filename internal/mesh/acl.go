@@ -3,6 +3,8 @@ package mesh
 import (
 	"encoding/binary"
 	"log"
+	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +60,13 @@ type aclPacket struct {
 	dstPort  uint16
 	tcpFlags uint8
 	icmpType uint8
+	icmpID   uint16
+	icmpSeq  uint16
+}
+
+type aclLANRoute struct {
+	network *net.IPNet
+	allowed map[string]struct{}
 }
 
 // packetACL is the shared Linux/Windows data-plane access controller. It is
@@ -66,9 +75,11 @@ type aclPacket struct {
 // the bounded state table only carries return traffic for locally initiated
 // connections and established authorized TCP service connections.
 type packetACL struct {
-	local    [4]byte
-	peerIPs  map[[4]byte]struct{}
-	services map[aclServiceKey]map[string]struct{}
+	local         [4]byte
+	peerIPs       map[[4]byte]struct{}
+	peerLANRoutes map[string][]*net.IPNet
+	ownLANRoutes  []aclLANRoute
+	services      map[aclServiceKey]map[string]struct{}
 
 	mu              sync.Mutex
 	states          map[aclStateKey]*aclState
@@ -80,10 +91,12 @@ type packetACL struct {
 	lastCleanup     time.Time
 }
 
-func newPacketACL(local [4]byte, peers []*peerState, services []config.Service) *packetACL {
+func newPacketACL(local [4]byte, peers []*peerState, services []config.Service, ownLANRoutes ...config.LANRoute) *packetACL {
 	acl := &packetACL{
 		local:           local,
 		peerIPs:         make(map[[4]byte]struct{}, len(peers)),
+		peerLANRoutes:   make(map[string][]*net.IPNet, len(peers)),
+		ownLANRoutes:    make([]aclLANRoute, 0, len(ownLANRoutes)),
 		services:        make(map[aclServiceKey]map[string]struct{}, len(services)),
 		states:          make(map[aclStateKey]*aclState),
 		maxStates:       aclMaxStates,
@@ -93,9 +106,28 @@ func newPacketACL(local [4]byte, peers []*peerState, services []config.Service) 
 		now:             time.Now,
 	}
 	for _, peer := range peers {
-		if peer != nil {
-			acl.peerIPs[peer.ip] = struct{}{}
+		if peer == nil {
+			continue
 		}
+		acl.peerIPs[peer.ip] = struct{}{}
+		for _, cidr := range peer.cfg.LANRoutes {
+			_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
+			if err != nil || network == nil || network.IP.To4() == nil {
+				continue
+			}
+			acl.peerLANRoutes[peer.keyHex] = append(acl.peerLANRoutes[peer.keyHex], network)
+		}
+	}
+	for _, route := range ownLANRoutes {
+		network, err := config.ParseLANCIDR("lan route", route.CIDR)
+		if err != nil {
+			continue
+		}
+		allowed := make(map[string]struct{}, len(route.AllowedPeers))
+		for _, key := range route.AllowedPeers {
+			allowed[key] = struct{}{}
+		}
+		acl.ownLANRoutes = append(acl.ownLANRoutes, aclLANRoute{network: network, allowed: allowed})
 	}
 	for _, svc := range services {
 		var protocol uint8
@@ -202,29 +234,144 @@ func (a *packetACL) allowInbound(peer *peerState, packet []byte) (bool, aclDrop)
 	}
 	drop := aclDrop{protocol: parsed.protocol, srcPort: parsed.srcPort, dstPort: parsed.dstPort}
 	if parsed.src != peer.ip {
-		drop.reason = "source_ip"
-		return false, drop
+		if !a.peerHasLANSource(peer, parsed.src) {
+			drop.reason = "source_ip"
+			return false, drop
+		}
+		if parsed.dst != a.local {
+			drop.reason = "destination_ip"
+			return false, drop
+		}
+		now := a.timeNow()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.maybeCleanupLocked(now)
+		return a.allowLANReturnLocked(peer, parsed, drop, now)
 	}
-	if parsed.dst != a.local {
-		drop.reason = "destination_ip"
-		return false, drop
+	if parsed.dst == a.local {
+		now := a.timeNow()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.maybeCleanupLocked(now)
+		switch parsed.protocol {
+		case aclProtoICMP:
+			if parsed.icmpType == 8 || parsed.icmpType == 0 {
+				return true, aclDrop{}
+			}
+			drop.reason = "icmp_type"
+			return false, drop
+		case aclProtoTCP:
+			return a.allowTCPInboundLocked(peer, parsed, drop, now)
+		case aclProtoUDP:
+			return a.allowUDPInboundLocked(peer, parsed, drop, now)
+		default:
+			drop.reason = "protocol"
+			return false, drop
+		}
 	}
-	now := a.timeNow()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.maybeCleanupLocked(now)
+	// A peer may send non-local destinations only to an explicitly published
+	// LAN route on this gateway for which that peer is authorized. Overlapping
+	// routes on the same gateway are treated as a union of authorized targets;
+	// definitions from different gateways are rejected during config/sync.
+	matched, allowed := a.ownLANMatch(parsed.dst, peer.keyHex)
+	if matched {
+		if !allowed {
+			drop.reason = "lan_unauthorized_peer"
+			return false, drop
+		}
+		switch parsed.protocol {
+		case aclProtoTCP, aclProtoUDP:
+			return true, aclDrop{}
+		case aclProtoICMP:
+			if parsed.icmpType == 8 || parsed.icmpType == 0 {
+				return true, aclDrop{}
+			}
+			drop.reason = "icmp_type"
+			return false, drop
+		default:
+			drop.reason = "protocol"
+			return false, drop
+		}
+	}
+	drop.reason = "destination_ip"
+	return false, drop
+}
 
+func (a *packetACL) peerHasLANSource(peer *peerState, src [4]byte) bool {
+	for _, network := range a.peerLANRoutes[peer.keyHex] {
+		if network.Contains(src[:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *packetACL) peerIP(peer *peerState) [4]byte {
+	if peer != nil {
+		return peer.ip
+	}
+	return [4]byte{}
+}
+
+func (a *packetACL) ownLANMatch(dst [4]byte, peerKey string) (matched, allowed bool) {
+	for i := range a.ownLANRoutes {
+		route := &a.ownLANRoutes[i]
+		if route.network == nil || !route.network.Contains(dst[:]) {
+			continue
+		}
+		matched = true
+		if _, ok := route.allowed[peerKey]; ok {
+			allowed = true
+		}
+	}
+	return matched, allowed
+}
+
+func (a *packetACL) allowLANReturnLocked(peer *peerState, parsed aclPacket, drop aclDrop, now time.Time) (bool, aclDrop) {
 	switch parsed.protocol {
-	case aclProtoICMP:
-		if parsed.icmpType == 8 || parsed.icmpType == 0 {
+	case aclProtoTCP:
+		key := aclStateKey{
+			protocol:  aclProtoTCP,
+			localPort: parsed.dstPort,
+			peerIP:    parsed.src,
+			peerPort:  parsed.srcPort,
+		}
+		if state, ok := a.states[key]; ok && state.expiresAt.After(now) && state.direction == aclOutbound {
+			state.expiresAt = now.Add(a.tcpTimeout)
 			return true, aclDrop{}
 		}
-		drop.reason = "icmp_type"
+		drop.reason = "no_outbound_state"
 		return false, drop
-	case aclProtoTCP:
-		return a.allowTCPInboundLocked(peer, parsed, drop, now)
 	case aclProtoUDP:
-		return a.allowUDPInboundLocked(peer, parsed, drop, now)
+		key := aclStateKey{
+			protocol:  aclProtoUDP,
+			localPort: parsed.dstPort,
+			peerIP:    parsed.src,
+			peerPort:  parsed.srcPort,
+		}
+		if state, ok := a.states[key]; ok && state.expiresAt.After(now) && state.direction == aclOutbound {
+			state.expiresAt = now.Add(a.udpTimeout)
+			return true, aclDrop{}
+		}
+		drop.reason = "no_outbound_state"
+		return false, drop
+	case aclProtoICMP:
+		if parsed.icmpType != 0 {
+			drop.reason = "icmp_type"
+			return false, drop
+		}
+		key := aclStateKey{
+			protocol:  aclProtoICMP,
+			localPort: parsed.icmpID,
+			peerIP:    parsed.src,
+			peerPort:  parsed.icmpSeq,
+		}
+		if state, ok := a.states[key]; ok && state.expiresAt.After(now) && state.direction == aclOutbound {
+			state.expiresAt = now.Add(a.udpTimeout)
+			return true, aclDrop{}
+		}
+		drop.reason = "no_outbound_state"
+		return false, drop
 	default:
 		drop.reason = "protocol"
 		return false, drop
@@ -299,10 +446,11 @@ func (a *packetACL) allowUDPInboundLocked(peer *peerState, parsed aclPacket, dro
 	return true, aclDrop{}
 }
 
-// observeOutbound records locally initiated TCP/UDP flows after the packet has
-// been accepted by the peer send queue. Only return traffic matching one of
-// these bounded entries may enter an unpublished local port.
-func (a *packetACL) observeOutbound(packet []byte) {
+// observeOutbound records locally initiated TCP/UDP/ICMP flows after the
+// packet has been accepted by the peer send queue. The exact remote destination
+// is part of the flow key, so only matching return traffic from a gateway
+// virtual IP or one of that gateway's authorized LAN CIDRs can pass.
+func (a *packetACL) observeOutbound(packet []byte, peers ...*peerState) {
 	if a == nil {
 		return
 	}
@@ -313,7 +461,19 @@ func (a *packetACL) observeOutbound(packet []byte) {
 	if parsed.src != a.local {
 		return
 	}
-	if _, ok := a.peerIPs[parsed.dst]; !ok {
+	var peer *peerState
+	if len(peers) > 0 {
+		peer = peers[0]
+	}
+	isLAN := false
+	if peer != nil {
+		if parsed.dst != peer.ip {
+			if !a.peerHasLANSource(peer, parsed.dst) {
+				return
+			}
+			isLAN = true
+		}
+	} else if _, ok := a.peerIPs[parsed.dst]; !ok {
 		return
 	}
 	now := a.timeNow()
@@ -328,12 +488,26 @@ func (a *packetACL) observeOutbound(packet []byte) {
 			peerIP:    parsed.dst,
 			peerPort:  parsed.dstPort,
 		}
+		gatewayKey := aclStateKey{
+			protocol:  aclProtoTCP,
+			localPort: parsed.srcPort,
+			peerIP:    a.peerIP(peer),
+			peerPort:  parsed.dstPort,
+		}
 		if parsed.tcpFlags&0x02 != 0 && parsed.tcpFlags&0x10 == 0 {
 			a.addStateLocked(key, aclOutbound, now, a.tcpTimeout)
+			if isLAN {
+				a.addStateLocked(gatewayKey, aclOutbound, now, a.tcpTimeout)
+			}
 			return
 		}
 		if state, ok := a.states[key]; ok && state.expiresAt.After(now) {
 			state.expiresAt = now.Add(a.tcpTimeout)
+		}
+		if isLAN {
+			if state, ok := a.states[gatewayKey]; ok && state.expiresAt.After(now) {
+				state.expiresAt = now.Add(a.tcpTimeout)
+			}
 		}
 	case aclProtoUDP:
 		key := aclStateKey{
@@ -343,6 +517,25 @@ func (a *packetACL) observeOutbound(packet []byte) {
 			peerPort:  parsed.dstPort,
 		}
 		a.addStateLocked(key, aclOutbound, now, a.udpTimeout)
+		if isLAN {
+			gatewayKey := aclStateKey{
+				protocol:  aclProtoUDP,
+				localPort: parsed.srcPort,
+				peerIP:    a.peerIP(peer),
+				peerPort:  parsed.dstPort,
+			}
+			a.addStateLocked(gatewayKey, aclOutbound, now, a.udpTimeout)
+		}
+	case aclProtoICMP:
+		if isLAN && parsed.icmpType == 8 {
+			key := aclStateKey{
+				protocol:  aclProtoICMP,
+				localPort: parsed.icmpID,
+				peerIP:    parsed.dst,
+				peerPort:  parsed.icmpSeq,
+			}
+			a.addStateLocked(key, aclOutbound, now, a.udpTimeout)
+		}
 	}
 }
 
@@ -375,10 +568,12 @@ func parseACLPacket(packet []byte) (aclPacket, string, bool) {
 	copy(parsed.dst[:], packet[16:20])
 	switch parsed.protocol {
 	case aclProtoICMP:
-		if totalLen < ihl+2 {
+		if totalLen < ihl+8 {
 			return aclPacket{}, "malformed", false
 		}
 		parsed.icmpType = packet[ihl]
+		parsed.icmpID = binary.BigEndian.Uint16(packet[ihl+4 : ihl+6])
+		parsed.icmpSeq = binary.BigEndian.Uint16(packet[ihl+6 : ihl+8])
 	case aclProtoTCP:
 		if totalLen < ihl+20 {
 			return aclPacket{}, "malformed", false

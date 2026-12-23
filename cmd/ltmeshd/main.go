@@ -95,7 +95,39 @@ func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identi
 	} else {
 		log.Printf("control services discovered network=%s count=%d", network, len(discovered))
 	}
-	return runWithControl(ctx, effective, id, ctrl, network, lease, members, discovered, wintunDLL)
+	if err := ctrl.PublishRoutes(ctx, network, effective.LANInterface, controlRoutesFromConfig(effective.LANRoutes)); err != nil {
+		return fmt.Errorf("publish control LAN routes network %s: %w", network, err)
+	}
+	discoveredRoutes, err := syncControlRoutesWithGrace(ctx, ctrl, network, members)
+	if err != nil {
+		return fmt.Errorf("control LAN route sync network %s: %w", network, err)
+	}
+	effective, err = control.ApplyRoutes(effective, id.Public, discoveredRoutes)
+	if err != nil {
+		return fmt.Errorf("control LAN route apply network %s: %w", network, err)
+	}
+	log.Printf("control LAN routes discovered network=%s count=%d", network, len(discoveredRoutes))
+	return runWithControl(ctx, effective, id, ctrl, network, lease, members, discovered, discoveredRoutes, wintunDLL)
+}
+
+func syncControlRoutesWithGrace(ctx context.Context, ctrl *control.Client, network string, members []control.Member) ([]control.Route, error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		routes, err := ctrl.SyncRoutes(ctx, network)
+		if err != nil {
+			return nil, err
+		}
+		if len(routes) > 0 || len(members) <= 1 || !time.Now().Before(deadline) {
+			return routes, nil
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func controlServicesFromConfig(services []config.Service) []control.Service {
@@ -111,7 +143,20 @@ func controlServicesFromConfig(services []config.Service) []control.Service {
 	return converted
 }
 
-func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, wintunDLL string) error {
+func controlRoutesFromConfig(routes []config.LANRoute) []control.Route {
+	converted := make([]control.Route, 0, len(routes))
+	for _, route := range routes {
+		converted = append(converted, control.Route{
+			Name:         route.Name,
+			CIDR:         route.CIDR,
+			AllowedPeers: append([]string(nil), route.AllowedPeers...),
+			Masquerade:   route.Masquerade,
+		})
+	}
+	return converted
+}
+
+func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route, wintunDLL string) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	meshErrCh := make(chan error, 1)
@@ -120,7 +165,7 @@ func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}()
 	controlErrCh := make(chan error, 1)
 	go func() {
-		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members, services)
+		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members, services, routes)
 	}()
 
 	select {
@@ -141,7 +186,7 @@ func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}
 }
 
-func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service) error {
+func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route) error {
 	for {
 		interval := controlRenewInterval(lease.TTL)
 		timer := time.NewTimer(interval)
@@ -169,6 +214,17 @@ func renewControlLoop(ctx context.Context, ctrl *control.Client, network string,
 			members = nextMembers
 		}
 		lease = nextLease
+		nextRoutes, routeErr := ctrl.SyncRoutes(ctx, network)
+		if routeErr != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("control LAN route sync network %s: %w", network, routeErr)
+		}
+		if !control.RoutesEqual(routes, nextRoutes) {
+			return fmt.Errorf("control LAN routes changed; restart required to apply the new route set")
+		}
+		routes = nextRoutes
 		nextServices, discoveryErr := ctrl.SyncServices(ctx, network)
 		if discoveryErr != nil {
 			if ctx.Err() == nil {

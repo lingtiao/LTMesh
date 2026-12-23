@@ -79,12 +79,21 @@ func deleteInterfaceAddress(luid uint64, ip net.IP) error {
 
 // addPeerRoute adds an on-link /32 route for the peer virtual IPv4 address.
 func addPeerRoute(luid uint64, peerIP net.IP) error {
-	row, err := newPeerRouteRow(luid, peerIP)
+	return addPrefixRoute(luid, peerIP, 32)
+}
+
+// addPrefixRoute adds one on-link IPv4 prefix route through the adapter.
+func addPrefixRoute(luid uint64, network net.IP, prefixLen int) error {
+	row, err := newPrefixRouteRow(luid, network, prefixLen)
 	if err != nil {
 		return err
 	}
+	ip4 := network.To4()
+	if ip4 == nil {
+		return fmt.Errorf("route address %q is not IPv4", network)
+	}
 	if err := callNetio(procCreateIpForwardEntry2, unsafe.Pointer(&row)); err != nil {
-		return netConfigError(fmt.Sprintf("add virtual peer route %s/32", peerIP), err)
+		return netConfigError(fmt.Sprintf("add virtual route %s/%d", ip4, prefixLen), err)
 	}
 	return nil
 }
@@ -92,15 +101,25 @@ func addPeerRoute(luid uint64, peerIP net.IP) error {
 // deletePeerRoute removes only the exact /32 peer route created for this
 // process. A missing entry is treated as already cleaned up.
 func deletePeerRoute(luid uint64, peerIP net.IP) error {
-	row, err := newPeerRouteRow(luid, peerIP)
+	return deletePrefixRoute(luid, peerIP, 32)
+}
+
+// deletePrefixRoute removes only the exact prefix route created for this
+// process. A missing entry is treated as already cleaned up.
+func deletePrefixRoute(luid uint64, network net.IP, prefixLen int) error {
+	row, err := newPrefixRouteRow(luid, network, prefixLen)
 	if err != nil {
 		return err
+	}
+	ip4 := network.To4()
+	if ip4 == nil {
+		return fmt.Errorf("route address %q is not IPv4", network)
 	}
 	if err := callNetio(procDeleteIpForwardEntry2, unsafe.Pointer(&row)); err != nil {
 		if errors.Is(err, windows.ERROR_NOT_FOUND) {
 			return nil
 		}
-		return netConfigError(fmt.Sprintf("remove virtual peer route %s/32", peerIP), err)
+		return netConfigError(fmt.Sprintf("remove virtual route %s/%d", ip4, prefixLen), err)
 	}
 	return nil
 }
@@ -131,15 +150,22 @@ func newUnicastAddressRow(luid uint64, ip net.IP) (windows.MibUnicastIpAddressRo
 }
 
 func newPeerRouteRow(luid uint64, peerIP net.IP) (windows.MibIpForwardRow2, error) {
+	return newPrefixRouteRow(luid, peerIP, 32)
+}
+
+func newPrefixRouteRow(luid uint64, network net.IP, prefixLen int) (windows.MibIpForwardRow2, error) {
 	var row windows.MibIpForwardRow2
+	if prefixLen < 1 || prefixLen > 32 {
+		return row, fmt.Errorf("IPv4 route prefix length %d is outside 1..32", prefixLen)
+	}
 	if err := initializeNetio(procInitializeIpForwardEntry, unsafe.Pointer(&row)); err != nil {
 		return row, err
 	}
 	row.InterfaceLuid = luid
-	if err := setIPv4Sockaddr(&row.DestinationPrefix.Prefix, peerIP); err != nil {
+	if err := setIPv4Sockaddr(&row.DestinationPrefix.Prefix, network); err != nil {
 		return row, err
 	}
-	row.DestinationPrefix.PrefixLength = 32
+	row.DestinationPrefix.PrefixLength = uint8(prefixLen)
 	// 0.0.0.0 in AF_INET denotes an on-link route with no gateway.
 	if err := setIPv4Sockaddr(&row.NextHop, net.IPv4zero); err != nil {
 		return row, err

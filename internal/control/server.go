@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,17 @@ type networkRuntime struct {
 	leases   map[string]*lease
 	byIP     map[uint32]string
 	services map[string][]Service
+	gateways map[string]gatewayRuntime
+}
+
+type gatewayRuntime struct {
+	lanInterface string
+	routes       []Route
+}
+
+type gatewaySeed struct {
+	lanInterface string
+	routes       []Route
 }
 
 type leaseSeed struct {
@@ -90,7 +102,8 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 	}
 	seeds := seedsFromState(state)
 	serviceSeeds := serviceSeedsFromState(state)
-	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, time.Now())
+	routeSeeds := routeSeedsFromState(state)
+	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, routeSeeds, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +218,8 @@ func (s *Server) Reload(cfg Config) error {
 	defer s.mu.Unlock()
 	seeds := seedsFromRuntimes(s.networks)
 	serviceSeeds := serviceSeedsFromRuntimes(s.networks)
-	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, time.Now())
+	routeSeeds := routeSeedsFromRuntimes(s.networks)
+	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, routeSeeds, time.Now())
 	if err != nil {
 		return err
 	}
@@ -361,6 +375,26 @@ func (s *Server) handleRequest(pubHex string, req Message) Message {
 		resp.Network = req.Network
 		resp.PublicKey = pubHex
 		resp.Services = services
+		return resp
+	case TypePublishRoutes:
+		if err := s.publishRoutes(pubHex, req.Network, req.OwnerPublicKey, req.LANInterface, req.Routes); err != nil {
+			setControlError(&resp, err)
+			return resp
+		}
+		resp.OK = true
+		resp.Network = req.Network
+		resp.PublicKey = pubHex
+		return resp
+	case TypeSyncRoutes:
+		routes, err := s.syncRoutes(pubHex, req.Network)
+		if err != nil {
+			setControlError(&resp, err)
+			return resp
+		}
+		resp.OK = true
+		resp.Network = req.Network
+		resp.PublicKey = pubHex
+		resp.Routes = routes
 		return resp
 	default:
 		resp.ErrorCode = ErrorUnknownRequest
@@ -557,12 +591,133 @@ func (s *Server) syncServices(pubHex, network string) ([]Service, error) {
 	return views, nil
 }
 
+func (s *Server) publishRoutes(pubHex, network, requestedOwner, lanInterface string, routes []Route) error {
+	if requestedOwner != "" && requestedOwner != pubHex {
+		return errorMessage(ErrorForbidden, "owner_public_key does not match the authenticated client")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	netState, ok := s.networks[network]
+	if !ok {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, authorized := netState.parsed.members[pubHex]; !authorized {
+		return errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
+	}
+	normalized, err := normalizeRouteList(pubHex, routes, netState.parsed.members, true)
+	if err != nil {
+		return err
+	}
+	if len(normalized) > 0 {
+		lanInterface = strings.TrimSpace(lanInterface)
+		if err := config.ValidateLANInterface(lanInterface); err != nil {
+			return errorMessage(ErrorInvalidRoute, err.Error())
+		}
+		_, networkCIDR, err := net.ParseCIDR(netState.parsed.cfg.CIDR)
+		if err != nil {
+			return fmt.Errorf("parse configured network cidr: %w", err)
+		}
+		for _, route := range normalized {
+			_, routeNet, err := net.ParseCIDR(route.CIDR)
+			if err != nil {
+				return errorMessage(ErrorInvalidRoute, "route cidr is invalid")
+			}
+			if config.CIDRsOverlap(routeNet, networkCIDR) {
+				return errorMessage(ErrorRouteConflict, "LAN route overlaps the control network CIDR")
+			}
+			for otherOwner, gateway := range netState.gateways {
+				if otherOwner == pubHex {
+					continue
+				}
+				for _, existing := range gateway.routes {
+					if routesOverlap(route.CIDR, existing.CIDR) {
+						return errorMessage(ErrorRouteConflict, "LAN route overlaps a route published by another gateway")
+					}
+				}
+			}
+		}
+	} else {
+		lanInterface = ""
+	}
+	total := len(normalized)
+	for owner, gateway := range netState.gateways {
+		if owner != pubHex {
+			total += len(gateway.routes)
+		}
+	}
+	if total > MaxNetworkRoutes {
+		return errorMessage(ErrorTooManyRoutes, fmt.Sprintf("network would have %d LAN routes; maximum is %d", total, MaxNetworkRoutes))
+	}
+	old, hadOld := netState.gateways[pubHex]
+	if len(normalized) == 0 {
+		delete(netState.gateways, pubHex)
+	} else {
+		netState.gateways[pubHex] = gatewayRuntime{lanInterface: lanInterface, routes: normalized}
+	}
+	if err := s.persistLocked(); err != nil {
+		if hadOld {
+			netState.gateways[pubHex] = old
+		} else {
+			delete(netState.gateways, pubHex)
+		}
+		return fmt.Errorf("persist published routes: %w", err)
+	}
+	log.Printf("control routes published network=%s owner=%s interface=%s count=%d", network, pubHex, lanInterface, len(normalized))
+	return nil
+}
+
+func (s *Server) syncRoutes(pubHex, network string) ([]Route, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	netState, ok := s.networks[network]
+	if !ok {
+		return nil, errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, authorized := netState.parsed.members[pubHex]; !authorized {
+		return nil, errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
+	}
+	views := make([]Route, 0)
+	for owner, gateway := range netState.gateways {
+		for _, route := range gateway.routes {
+			if owner != pubHex && !routeAllows(route, pubHex) {
+				continue
+			}
+			views = append(views, Route{
+				OwnerPublicKey: owner,
+				Name:           route.Name,
+				CIDR:           route.CIDR,
+				Masquerade:     route.Masquerade,
+			})
+		}
+	}
+	sort.Slice(views, func(i, j int) bool {
+		if views[i].OwnerPublicKey != views[j].OwnerPublicKey {
+			return views[i].OwnerPublicKey < views[j].OwnerPublicKey
+		}
+		if views[i].Name != views[j].Name {
+			return views[i].Name < views[j].Name
+		}
+		return views[i].CIDR < views[j].CIDR
+	})
+	return views, nil
+}
+
+func routeAllows(route Route, peerHex string) bool {
+	for _, key := range route.AllowedPeers {
+		if key == peerHex {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) persistLocked() error {
 	state := &stateFile{Version: stateVersion, Networks: make(map[string]stateNetwork, len(s.networks))}
 	for id, rt := range s.networks {
 		sn := stateNetwork{
 			Leases:   make(map[string]stateLease, len(rt.leases)),
 			Services: make(map[string][]stateService, len(rt.services)),
+			Gateways: make(map[string]stateGateway, len(rt.gateways)),
 		}
 		for key, leaseEntry := range rt.leases {
 			member, ok := rt.parsed.members[key]
@@ -589,6 +744,24 @@ func (s *Server) persistLocked() error {
 				})
 			}
 			sn.Services[owner] = stateList
+		}
+		for owner, gateway := range rt.gateways {
+			if _, ok := rt.parsed.members[owner]; !ok || len(gateway.routes) == 0 {
+				continue
+			}
+			stateRoutes := make([]stateRoute, 0, len(gateway.routes))
+			for _, route := range gateway.routes {
+				stateRoutes = append(stateRoutes, stateRoute{
+					Name:         route.Name,
+					CIDR:         route.CIDR,
+					AllowedPeers: append([]string(nil), route.AllowedPeers...),
+					Masquerade:   route.Masquerade,
+				})
+			}
+			sn.Gateways[owner] = stateGateway{
+				LANInterface: gateway.lanInterface,
+				Routes:       stateRoutes,
+			}
 		}
 		state.Networks[id] = sn
 	}
@@ -715,7 +888,46 @@ func serviceSeedsFromRuntimes(networks map[string]*networkRuntime) map[string]ma
 	return seeds
 }
 
-func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Duration, seeds map[string]map[string]leaseSeed, serviceSeeds map[string]map[string][]Service, now time.Time) (map[string]*networkRuntime, error) {
+func routeSeedsFromState(state *stateFile) map[string]map[string]gatewaySeed {
+	seeds := make(map[string]map[string]gatewaySeed, len(state.Networks))
+	for networkID, network := range state.Networks {
+		networkSeeds := make(map[string]gatewaySeed, len(network.Gateways))
+		for owner, gateway := range network.Gateways {
+			routes := make([]Route, 0, len(gateway.Routes))
+			for _, route := range gateway.Routes {
+				routes = append(routes, Route{
+					OwnerPublicKey: owner,
+					Name:           route.Name,
+					CIDR:           route.CIDR,
+					AllowedPeers:   append([]string(nil), route.AllowedPeers...),
+					Masquerade:     route.Masquerade,
+				})
+			}
+			networkSeeds[owner] = gatewaySeed{lanInterface: gateway.LANInterface, routes: routes}
+		}
+		seeds[networkID] = networkSeeds
+	}
+	return seeds
+}
+
+func routeSeedsFromRuntimes(networks map[string]*networkRuntime) map[string]map[string]gatewaySeed {
+	seeds := make(map[string]map[string]gatewaySeed, len(networks))
+	for id, rt := range networks {
+		networkSeeds := make(map[string]gatewaySeed, len(rt.gateways))
+		for owner, gateway := range rt.gateways {
+			routes := make([]Route, len(gateway.routes))
+			for i, route := range gateway.routes {
+				routes[i] = route
+				routes[i].AllowedPeers = append([]string(nil), route.AllowedPeers...)
+			}
+			networkSeeds[owner] = gatewaySeed{lanInterface: gateway.lanInterface, routes: routes}
+		}
+		seeds[id] = networkSeeds
+	}
+	return seeds
+}
+
+func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Duration, seeds map[string]map[string]leaseSeed, serviceSeeds map[string]map[string][]Service, routeSeeds map[string]map[string]gatewaySeed, now time.Time) (map[string]*networkRuntime, error) {
 	runtimes := make(map[string]*networkRuntime, len(order))
 	for _, id := range order {
 		pn, ok := parsed[id]
@@ -727,6 +939,7 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			leases:   make(map[string]*lease, len(pn.members)),
 			byIP:     make(map[uint32]string, len(pn.members)),
 			services: make(map[string][]Service),
+			gateways: make(map[string]gatewayRuntime),
 		}
 		serviceOwners := make([]string, 0, len(serviceSeeds[id]))
 		for owner := range serviceSeeds[id] {
@@ -751,6 +964,62 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			}
 			rt.services[owner] = normalized
 			totalServices += len(normalized)
+		}
+		_, networkCIDR, err := net.ParseCIDR(pn.cfg.CIDR)
+		if err != nil {
+			return nil, fmt.Errorf("network %s cidr: %w", id, err)
+		}
+		gatewayOwners := make([]string, 0, len(routeSeeds[id]))
+		for owner := range routeSeeds[id] {
+			gatewayOwners = append(gatewayOwners, owner)
+		}
+		sort.Strings(gatewayOwners)
+		totalRoutes := 0
+		for _, owner := range gatewayOwners {
+			if _, authorized := pn.members[owner]; !authorized {
+				continue
+			}
+			seed := routeSeeds[id][owner]
+			if len(seed.routes) == 0 {
+				continue
+			}
+			if err := config.ValidateLANInterface(seed.lanInterface); err != nil {
+				continue
+			}
+			normalized, err := normalizeRouteList(owner, seed.routes, pn.members, false)
+			if err != nil || len(normalized) == 0 {
+				continue
+			}
+			kept := make([]Route, 0, len(normalized))
+			for _, route := range normalized {
+				if totalRoutes >= MaxNetworkRoutes {
+					break
+				}
+				_, routeNet, err := net.ParseCIDR(route.CIDR)
+				if err != nil || config.CIDRsOverlap(routeNet, networkCIDR) {
+					continue
+				}
+				overlap := false
+				for _, otherOwner := range rt.gateways {
+					for _, existing := range otherOwner.routes {
+						if routesOverlap(route.CIDR, existing.CIDR) {
+							overlap = true
+							break
+						}
+					}
+					if overlap {
+						break
+					}
+				}
+				if overlap {
+					continue
+				}
+				kept = append(kept, route)
+				totalRoutes++
+			}
+			if len(kept) > 0 {
+				rt.gateways[owner] = gatewayRuntime{lanInterface: seed.lanInterface, routes: kept}
+			}
 		}
 		networkSeeds := seeds[id]
 		// Preserve valid unexpired leases for still-authorized members.

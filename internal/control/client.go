@@ -309,6 +309,189 @@ func ServicesEqual(a, b []Service) bool {
 	return true
 }
 
+// PublishRoutes atomically replaces this authenticated gateway's LAN route
+// list and LAN interface metadata. An empty list removes all old routes.
+func (c *Client) PublishRoutes(ctx context.Context, network, lanInterface string, routes []Route) error {
+	requested := make([]Route, len(routes))
+	for i, route := range routes {
+		requested[i] = route
+		requested[i].OwnerPublicKey = ""
+		requested[i].AllowedPeers = append([]string(nil), route.AllowedPeers...)
+	}
+	resp, err := c.request(ctx, Message{
+		Version:      Version,
+		Type:         TypePublishRoutes,
+		Network:      network,
+		LANInterface: lanInterface,
+		Routes:       requested,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.Network != network {
+		return errors.New("control route publish response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return errors.New("control route publish response has the wrong node public key")
+	}
+	return nil
+}
+
+// SyncRoutes lists gateway LAN routes that this node may use: routes it owns
+// and routes whose allowed_peers contains this node. Discovery routes omit
+// allowed_peers and LAN interface metadata.
+func (c *Client) SyncRoutes(ctx context.Context, network string) ([]Route, error) {
+	resp, err := c.request(ctx, Message{
+		Version: Version,
+		Type:    TypeSyncRoutes,
+		Network: network,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Network != network {
+		return nil, errors.New("control route sync response has the wrong network")
+	}
+	if resp.PublicKey != c.identity.PublicKeyHex() {
+		return nil, errors.New("control route sync response has the wrong node public key")
+	}
+	if len(resp.Routes) > MaxNetworkRoutes {
+		return nil, fmt.Errorf("control route list has %d entries; maximum is %d", len(resp.Routes), MaxNetworkRoutes)
+	}
+	normalized := make([]Route, 0, len(resp.Routes))
+	seenNames := make(map[string]string, len(resp.Routes))
+	type seenRouteNet struct {
+		owner   string
+		network *net.IPNet
+	}
+	networks := make([]seenRouteNet, 0, len(resp.Routes))
+	for i, route := range resp.Routes {
+		field := fmt.Sprintf("routes[%d]", i)
+		owner, err := identity.ParsePublicKey(strings.TrimSpace(route.OwnerPublicKey))
+		if err != nil {
+			return nil, fmt.Errorf("%s.owner_public_key: %w", field, err)
+		}
+		if len(route.AllowedPeers) != 0 {
+			return nil, fmt.Errorf("%s unexpectedly contains allowed_peers", field)
+		}
+		name := strings.TrimSpace(route.Name)
+		if err := config.ValidateName(field+".name", name); err != nil {
+			return nil, err
+		}
+		routeNet, err := config.ParseLANCIDR(field+".cidr", route.CIDR)
+		if err != nil {
+			return nil, err
+		}
+		ownerHex := hex.EncodeToString(owner)
+		nameKey := ownerHex + "\x00" + name
+		if previous, exists := seenNames[nameKey]; exists {
+			return nil, fmt.Errorf("%s.name duplicates %s", field, previous)
+		}
+		seenNames[nameKey] = field
+		for _, existing := range networks {
+			if !config.CIDRsOverlap(routeNet, existing.network) {
+				continue
+			}
+			if existing.owner == ownerHex {
+				if existing.network.String() == routeNet.String() {
+					return nil, fmt.Errorf("%s.cidr duplicates another route for the same owner", field)
+				}
+				// Nested routes for the same gateway are resolved by longest-prefix routing.
+				continue
+			}
+			return nil, fmt.Errorf("%s.cidr overlaps another gateway's route", field)
+		}
+		networks = append(networks, seenRouteNet{owner: ownerHex, network: routeNet})
+		normalized = append(normalized, Route{
+			OwnerPublicKey: ownerHex,
+			Name:           name,
+			CIDR:           routeNet.String(),
+			Masquerade:     route.Masquerade,
+		})
+	}
+	return normalized, nil
+}
+
+// ApplyRoutes merges authorized gateway routes into the effective static
+// config used by the mesh. Routes owned by the local node are not installed as
+// client routes; routes whose owner is not a synchronized peer are ignored.
+func ApplyRoutes(cfg *config.Config, localKey ed25519.PublicKey, routes []Route) (*config.Config, error) {
+	if cfg == nil || len(localKey) != ed25519.PublicKeySize {
+		return nil, errors.New("config and local public key are required")
+	}
+	effective := *cfg
+	effective.Peers = append([]config.Peer(nil), cfg.Peers...)
+	for i := range effective.Peers {
+		effective.Peers[i].LANRoutes = nil
+	}
+	localHex := hex.EncodeToString(localKey)
+	peerIndex := make(map[string]int, len(effective.Peers))
+	for i := range effective.Peers {
+		peerIndex[effective.Peers[i].PublicKey] = i
+	}
+	for _, route := range routes {
+		if len(route.AllowedPeers) != 0 {
+			return nil, errors.New("route discovery contains allowed_peers")
+		}
+		owner, err := identity.ParsePublicKey(strings.TrimSpace(route.OwnerPublicKey))
+		if err != nil {
+			return nil, fmt.Errorf("route owner_public_key: %w", err)
+		}
+		if err := config.ValidateName("route name", strings.TrimSpace(route.Name)); err != nil {
+			return nil, err
+		}
+		routeNet, err := config.ParseLANCIDR("route cidr", route.CIDR)
+		if err != nil {
+			return nil, err
+		}
+		ownerHex := hex.EncodeToString(owner)
+		if ownerHex == localHex {
+			continue
+		}
+		index, ok := peerIndex[ownerHex]
+		if !ok {
+			continue
+		}
+		effective.Peers[index].LANRoutes = append(effective.Peers[index].LANRoutes, routeNet.String())
+	}
+	if err := effective.Validate(localKey); err != nil {
+		return nil, fmt.Errorf("validate control-synced LAN routes: %w", err)
+	}
+	return &effective, nil
+}
+
+// RoutesEqual reports whether two route discovery lists contain the same
+// owner/name/cidr/masquerade metadata.
+func RoutesEqual(a, b []Route) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	as := append([]Route(nil), a...)
+	bs := append([]Route(nil), b...)
+	less := func(list []Route) func(i, j int) bool {
+		return func(i, j int) bool {
+			if list[i].OwnerPublicKey != list[j].OwnerPublicKey {
+				return list[i].OwnerPublicKey < list[j].OwnerPublicKey
+			}
+			if list[i].Name != list[j].Name {
+				return list[i].Name < list[j].Name
+			}
+			return list[i].CIDR < list[j].CIDR
+		}
+	}
+	sort.Slice(as, less(as))
+	sort.Slice(bs, less(bs))
+	for i := range as {
+		if as[i].OwnerPublicKey != bs[i].OwnerPublicKey ||
+			as[i].Name != bs[i].Name ||
+			as[i].CIDR != bs[i].CIDR ||
+			as[i].Masquerade != bs[i].Masquerade {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) parseLeaseResponse(network string, resp Message) (Lease, []Member, error) {
 	if resp.Network != network {
 		return Lease{}, nil, errors.New("control lease response has the wrong network")
