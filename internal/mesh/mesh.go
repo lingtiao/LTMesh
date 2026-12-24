@@ -624,13 +624,7 @@ type Node struct {
 // Run creates a node, runs it until ctx is canceled or all peers fail, and
 // closes all resources before returning.
 func Run(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string) error {
-	node, err := newNode(ctx, cfg, id, wintunDLL)
-	if err != nil {
-		return err
-	}
-	runErr := node.Run(ctx)
-	closeErr := node.Close()
-	return errors.Join(runErr, closeErr)
+	return RunWithStatus(ctx, cfg, id, wintunDLL, nil)
 }
 
 func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string) (*Node, error) {

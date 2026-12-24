@@ -17,12 +17,14 @@ import (
 	"ltmesh/internal/config"
 	"ltmesh/internal/control"
 	"ltmesh/internal/identity"
+	"ltmesh/internal/manage"
 	"ltmesh/internal/mesh"
 	"ltmesh/internal/p2p"
 	"ltmesh/internal/relay"
 	"ltmesh/internal/rendezvous"
 	"ltmesh/internal/tun"
 	"ltmesh/internal/tunnel"
+	"ltmesh/internal/version"
 )
 
 const (
@@ -63,7 +65,7 @@ func main() {
 	}
 }
 
-func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string) error {
+func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string, report func(manage.CoreStatus)) error {
 	serverKey, err := identity.ParsePublicKey(cfg.ControlKey)
 	if err != nil {
 		return fmt.Errorf("parse control_key: %w", err)
@@ -107,7 +109,10 @@ func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identi
 		return fmt.Errorf("control LAN route apply network %s: %w", network, err)
 	}
 	log.Printf("control LAN routes discovered network=%s count=%d", network, len(discoveredRoutes))
-	return runWithControl(ctx, effective, id, ctrl, network, lease, members, discovered, discoveredRoutes, wintunDLL)
+	hub := newCoreStatusHub(effective, id, report)
+	hub.setLease(&lease, members)
+	hub.emit()
+	return runWithControl(ctx, effective, id, ctrl, network, lease, members, discovered, discoveredRoutes, wintunDLL, hub)
 }
 
 func syncControlRoutesWithGrace(ctx context.Context, ctrl *control.Client, network string, members []control.Member) ([]control.Route, error) {
@@ -156,16 +161,16 @@ func controlRoutesFromConfig(routes []config.LANRoute) []control.Route {
 	return converted
 }
 
-func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route, wintunDLL string) error {
+func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identity, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route, wintunDLL string, hub *coreStatusHub) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	meshErrCh := make(chan error, 1)
 	go func() {
-		meshErrCh <- mesh.Run(runCtx, cfg, id, wintunDLL)
+		meshErrCh <- mesh.RunWithStatus(runCtx, cfg, id, wintunDLL, hub.setMesh)
 	}()
 	controlErrCh := make(chan error, 1)
 	go func() {
-		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members, services, routes)
+		controlErrCh <- renewControlLoop(runCtx, ctrl, network, lease, members, services, routes, hub)
 	}()
 
 	select {
@@ -186,7 +191,7 @@ func runWithControl(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}
 }
 
-func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route) error {
+func renewControlLoop(ctx context.Context, ctrl *control.Client, network string, lease control.Lease, members []control.Member, services []control.Service, routes []control.Route, hub *coreStatusHub) error {
 	for {
 		interval := controlRenewInterval(lease.TTL)
 		timer := time.NewTimer(interval)
@@ -214,6 +219,9 @@ func renewControlLoop(ctx context.Context, ctrl *control.Client, network string,
 			members = nextMembers
 		}
 		lease = nextLease
+		if hub != nil {
+			hub.setLease(&nextLease, members)
+		}
 		nextRoutes, routeErr := ctrl.SyncRoutes(ctx, network)
 		if routeErr != nil {
 			if ctx.Err() != nil {
@@ -262,6 +270,13 @@ func run() (retErr error) {
 		mtu          = flag.Int("mtu", 1200, "TUN MTU")
 		wintunDLL    = flag.String("wintun-dll", "", "Windows only: path to the user-supplied wintun.dll (default: executable directory, then %SystemRoot%\\System32)")
 		printKey     = flag.Bool("print-key", false, "print public key and exit")
+		manageMode   = flag.Bool("manage", false, "run the loopback management API/UI and managed core")
+		manageAddr   = flag.String("manage-addr", "127.0.0.1:7781", "loopback listen address for the management UI/API")
+		manageState  = flag.String("manage-state-dir", "", "management state directory for token/settings (default: config directory)")
+		manageToken  = flag.String("manage-token-file", "", "management bearer-token file (default: <state-dir>/management.token)")
+		manageLog    = flag.String("manage-log-file", "", "optional rotating redacted management log file (Linux default: stderr/journald)")
+		manageNoAuto = flag.Bool("manage-no-auto-start", false, "do not auto-start the managed core when the management server starts")
+		versionFlag  = flag.Bool("version", false, "print version and exit")
 
 		rendezvousAddr = flag.String("rendezvous", "", "rendezvous server UDP address (host:port); enables rendezvous mode")
 		serverKeyHex   = flag.String("server-key", "", "pinned rendezvous server Ed25519 public key (64 hex chars)")
@@ -276,6 +291,10 @@ func run() (retErr error) {
 		relayWait   = flag.Duration("relay-wait", 30*time.Second, "how long to wait for the peer to register on relay")
 	)
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(version.Version)
+		return nil
+	}
 
 	id, err := identity.LoadOrCreate(*identityPath)
 	if err != nil {
@@ -288,6 +307,21 @@ func run() (retErr error) {
 
 	setFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	if *manageMode {
+		if *configPath == "" {
+			return errors.New("--manage requires --config")
+		}
+		for _, name := range []string{
+			"name", "listen", "connect", "peer-key", "tun", "local-ip", "peer-ip", "mtu",
+			"rendezvous", "server-key", "udp-listen", "direct", "rendezvous-wait", "punch-timeout",
+			"relay", "relay-key", "force-relay", "relay-wait",
+		} {
+			if setFlags[name] {
+				return fmt.Errorf("--manage cannot be combined with --%s", name)
+			}
+		}
+		return runManage(*configPath, *identityPath, id, *wintunDLL, *manageAddr, *manageState, *manageToken, *manageLog, !*manageNoAuto)
+	}
 	if *configPath != "" {
 		for _, name := range []string{
 			"name", "listen", "connect", "peer-key", "tun", "local-ip", "peer-ip", "mtu",
@@ -305,7 +339,7 @@ func run() (retErr error) {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if cfg.ControlEnabled() {
-			return runControlMode(ctx, cfg, id, *wintunDLL)
+			return runControlMode(ctx, cfg, id, *wintunDLL, nil)
 		}
 		return mesh.Run(ctx, cfg, id, *wintunDLL)
 	}

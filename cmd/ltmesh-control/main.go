@@ -12,6 +12,7 @@ import (
 
 	"ltmesh/internal/control"
 	"ltmesh/internal/identity"
+	"ltmesh/internal/version"
 )
 
 func main() {
@@ -27,7 +28,12 @@ func run() error {
 	statePath := flag.String("state", "control-state.json", "persistent IPAM/member lease state file")
 	listenAddr := flag.String("listen", "0.0.0.0:7780", "control service UDP listen address")
 	printKey := flag.Bool("print-key", false, "print public key and exit")
+	versionFlag := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(version.Version)
+		return nil
+	}
 
 	id, err := identity.LoadOrCreate(*identityPath)
 	if err != nil {

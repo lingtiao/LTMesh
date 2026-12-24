@@ -12,6 +12,7 @@ import (
 
 	"ltmesh/internal/identity"
 	"ltmesh/internal/relay"
+	"ltmesh/internal/version"
 )
 
 func main() {
@@ -33,8 +34,13 @@ func run() error {
 		sessionSetupTimeout = flag.Duration("session-setup-timeout", 10*time.Second, "maximum time for target acceptance and data-stream setup")
 		sessionIdleTimeout  = flag.Duration("session-idle-timeout", 2*time.Minute, "close relay sessions idle for this long")
 		maxSessionBytes     = flag.Int64("max-session-bytes", 64<<20, "maximum payload bytes forwarded per relay session")
+		versionFlag         = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(version.Version)
+		return nil
+	}
 
 	id, err := identity.LoadOrCreate(*identityPath)
 	if err != nil {

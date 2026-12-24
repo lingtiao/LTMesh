@@ -31,7 +31,14 @@ packages plus the Go standard library's `encoding/binary`, `encoding/hex`,
 routing, and Linux gateway forwarding/NAT rule management. It invokes the
 system `ip` and `iptables` commands through argument arrays; they are external
 system tools, not bundled dependencies.
-No new third-party code, GPL/AGPL dependency, or Wintun component is included.
+P3E uses the existing `quic-go`, `golang.org/x/sys`, and Go standard library
+packages plus the Go standard library's `embed`, `net/http`, `crypto/rand`,
+`crypto/subtle`, `encoding/json`, and `os/exec` packages for the loopback
+management API/UI, config backup/rollback, log redaction, and release packaging.
+No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
+dependency, or Wintun component is included. Packaging scripts invoke only
+system tools (`go`, `tar`, `zip`, `python3`, `systemd`, PowerShell/icacls on
+Windows), which are not bundled.
 
 ## Wintun (external, optional, not included)
 

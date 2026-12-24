@@ -11,6 +11,7 @@ import (
 
 	"ltmesh/internal/identity"
 	"ltmesh/internal/rendezvous"
+	"ltmesh/internal/version"
 )
 
 func main() {
@@ -25,8 +26,13 @@ func run() error {
 		identityPath = flag.String("identity", "server.identity", "rendezvous server identity file (created if missing)")
 		listenAddr   = flag.String("listen", "0.0.0.0:7778", "rendezvous QUIC listen address")
 		printKey     = flag.Bool("print-key", false, "print server public key and exit")
+		versionFlag  = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(version.Version)
+		return nil
+	}
 
 	id, err := identity.LoadOrCreate(*identityPath)
 	if err != nil {

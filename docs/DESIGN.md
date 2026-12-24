@@ -1,8 +1,8 @@
-# ltmesh 设计（P0/P1/P2A/P2B/P3A/P3B/P3C/P3D）
+# ltmesh 设计（P0/P1/P2A/P2B/P3A/P3B/P3C/P3D/P3D.1/P3E）
 
 ## 1. 目标
 
-做一个独立实现的 P2P 组网：设备间优先直接建立加密链路，把原始 IP 包送入虚拟网卡，让上层应用像在同一局域网/虚拟网络中一样通信。P3D 在 P0/P1 的固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的认证 relay/E2E 回退、P3A 的单 TUN 多 peer、P3B 的自建控制面/自动虚拟 IP/peer 同步和 P3C 的服务发布/数据面 ACL 基础上，加入 LAN 网关和子网路由：网关显式发布 LAN CIDR 并授权 peer，控制面同步路由元数据；客户端安装授权 LAN CIDR 到 TUN；Linux 网关按 peer/CIDR/接口转发并按路由启用定向 NAT。
+做一个独立实现的 P2P 组网：设备间优先直接建立加密链路，把原始 IP 包送入虚拟网卡，让上层应用像在同一局域网/虚拟网络中一样通信。P3D 在 P0/P1 的固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的认证 relay/E2E 回退、P3A 的单 TUN 多 peer、P3B 的自建控制面/自动虚拟 IP/peer 同步和 P3C 的服务发布/数据面 ACL 基础上，加入 LAN 网关和子网路由：网关显式发布 LAN CIDR 并授权 peer，控制面同步路由元数据；客户端安装授权 LAN CIDR 到 TUN；Linux 网关按 peer/CIDR/接口转发并按路由启用定向 NAT。P3E 在此基础上提供本地 Web 管理界面、loopback 管理 API、systemd/logon-task 后台运行和可重复安装包，让用户不再必须手写全部核心命令行；管理核心仍复用现有 mesh/control/relay/rendezvous/gateway 包。
 
 ```text
 节点启动
@@ -14,7 +14,7 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
   └── A(10.200.0.10/32) ── C(10.200.0.12/32)  relay（可 force_relay）
 ```
 
-每个 peer 独立选择直连或 relay；一个 peer 失败、断开或发送阻塞不会取消其他 peer。控制服务只做 IPAM、成员授权、peer 配置同步、服务元数据和 LAN 路由元数据登记/发现，不转发 TUN/relay/LAN 数据。单用户 `ltmeshd` 进程只加入一个网络，服务端可管理多个网络并隔离。P3D 仍不实现账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、服务 UI、GUI、移动端；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现。默认仍然优先直连；relay 只在直连失败或显式强制时使用。
+每个 peer 独立选择直连或 relay；一个 peer 失败、断开或发送阻塞不会取消其他 peer。控制服务只做 IPAM、成员授权、peer 配置同步、服务元数据和 LAN 路由元数据登记/发现，不转发 TUN/relay/LAN 数据。单用户 `ltmeshd` 进程只加入一个网络，服务端可管理多个网络并隔离。P3D/P3E 仍不实现账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘和服务、自动升级；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现。默认仍然优先直连；relay 只在直连失败或显式强制时使用。
 
 ## 2. 身份与信任
 
@@ -243,7 +243,9 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
 - **Linux P3B**：`demo-control-netns.sh` 启动控制/rendezvous/relay 和三节点 A/B/C：控制服务按显式成员表分配 10.200.0.10/.11/.12；节点自动同步 3 个成员并建立 A-B 直连、A-C/B-C relay；双向 ping 和 1172 字节 payload 通过；客户端重启保持 IP；停止控制服务后节点退出并清理 TUN，重启控制服务后租约/成员保持；未授权节点 D 在打开 TUN 前失败；移除 C 后 A/B 保持原 IP、同步列表变为 2 个成员、状态文件移除 C，C 的新进程在打开 TUN 前返回 `unauthorized_member`。
 - **Linux P3C**：`demo-services-netns.sh` 三节点自动模式发布/发现服务并验证直连与 relay ACL：A 直连访问 B 的授权 TCP/UDP 成功，C 经 relay 访问其授权 TCP/UDP 成功；未授权 peer、未发布端口和未授权 UDP 均被丢弃；B 主动连接 A 的授权服务返回流量正常；撤销 C 的授权并重启节点后 C 的新连接失败；停止控制服务后静态模式仍按本地 ACL 放行 A、拒绝 C；进程、TUN、netns 清理。
 - **Linux P3D/P3D.1**：`demo-gateway-netns.sh` 在网关 B 的独立 LAN 接口 `lan0` 上发布 `192.168.2.0/24`，真实 LAN 主机有 `.50/.51` 两个地址；A（直连）和 C（relay）授权后 TCP/UDP/ICMP 访问成功；未发布 LAN、默认路由/公网目标被拒绝；撤销阶段确定性让 C 在 B 重新发布前先启动并完成路由同步，控制服务确认 B 旧连接断开后 C 无旧路由，B 重连发布仅允许 A 的新列表后 A 获得路由、C 不得路由，C 强制路由仍被网关 ACL 拒绝；控制面停止后静态模式 A 通过本地 peer `lan_routes` 在 `masquerade=false` 下访问 LAN，C 本地路由仍被网关 ACL 拒绝；网关启动把 `ip_forward` 0→1，退出恢复 0，规则链/跳转清理，客户端 TUN 清理；进程/netns/LAN 服务无残留。控制面单元测试验证 active 路由绑定当前连接、断开立即不可见、重连未发布不可见、控制重启后旧持久化 metadata 不返回、旧连接关闭不清除新发布、旧连接发布 `stale_connection`、新 allowed_peers 覆盖、持久化 state 不存 active。
-- **Windows 10/11 amd64**：P1 Wintun TUN 保持；P2B/P3A/P3B/P3C/P3D 的 e2e/relay/p2p/rendezvous/tunnel/control/gateway/identity/tun/wintun/config/mesh 单元测试在 Windows 上通过；Windows `ltmesh-relay`/`ltmesh-control` 可在非管理员会话启动；Windows `ltmeshd` 自动模式可连接控制服务并取得虚拟 IP，随后在 TUN 创建阶段因缺少用户提供的 Wintun DLL/管理员权限明确失败。Windows 客户端 LAN 前缀路由行构造和网关显式未实现检查通过；真实 Windows↔Linux 单 peer、多 peer、自动 IP、服务授权或 LAN 路由/网关 TUN 联调需要管理员权限，当前开发会话未执行。
+- **Linux P3E**：`demo-manage-netns.sh` 在隔离 netns 启动 control/rendezvous/relay、`ltmeshd --manage` 与 peer；验证 manager 非 loopback 地址拒绝、0600 token/identity/config/log、loopback API 无 token 401、缺 CSRF/跨源 403、无 CORS、内嵌 UI、status 的 lease/peer/LAN route、日志脱敏/限额、配置严格校验/保存/备份、API 停止后真实 TUN/iptables/ip_forward 清理、API 启动/重启重新安装、manager 退出清理；token/identity/log/config 权限和临时状态清理。重复运行稳定。
+- **P3E 管理单元/发布验证**：loopback/认证/CSRF/CORS、配置未知字段/原子替换/备份/回滚、identity 不变、status 与 fake core、核心启停/重启、settings 持久化、日志脱敏/过滤/轮转；`scripts/build-release.sh` 生成并检查 Linux tar.gz 与 Windows zip（无 DLL/真实 config/identity/日志/token/state/测试文件/真实 64-hex 示例 key）；`--prefix` 安装/默认 uninstall 保留配置/身份/`--purge` 删除验证；systemd unit 语法 verify；Windows install.ps1 非管理员权限错误、管理 API（无 TUN）在普通用户会话可启动/读取状态。
+- **Windows 10/11 amd64**：P1 Wintun TUN 保持；P2B/P3A/P3B/P3C/P3D/P3E 的 e2e/relay/p2p/rendezvous/tunnel/control/gateway/manage/identity/tun/wintun/config/mesh/version 单元测试在 Windows 上通过；Windows `ltmesh-relay`/`ltmesh-control` 可在非管理员会话启动；Windows `ltmeshd --manage` 可在非管理员会话提供 loopback 管理 API/UI（无配置时不启动核心），核心 TUN 仍需要管理员和 Wintun DLL；Windows `ltmeshd` 自动模式可连接控制服务并取得虚拟 IP，随后在 TUN 创建阶段因缺少用户提供的 Wintun DLL/管理员权限明确失败。Windows 客户端 LAN 前缀路由行构造和网关显式未实现检查通过；真实 Windows↔Linux 单 peer、多 peer、自动 IP、服务授权或 LAN 路由/网关 TUN 联调需要管理员权限，当前开发会话未执行。Windows 原生 Service/托盘未实现，发布包使用管理员 logon Scheduled Task。
 - **双侧 NAT**：Linux MASQUERADE 是端口受限 NAT；P2A 诊断脚本预期失败，P2B/P3A relay 回退/强制脚本通过。
 - macOS、iOS、Android 不在当前阶段。
 
@@ -252,7 +254,7 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
 - **P3B（已完成）**：自建控制面、显式成员授权、自动虚拟 IP 分配/租约/持久化与节点 peer 配置同步。
 - **P3C（已完成）**：服务发布、服务发现、每 peer 服务权限和数据面 ACL。
 - **P3D（已完成）**：LAN 网关、LAN 子网发布、按 peer 授权、客户端子网路由、Linux 转发/NAT 与网关 ACL。
-- **P3E**：Windows/Linux GUI、安装包和日常运维。
+- **P3E（已完成）**：本地 Web 管理界面、loopback 管理 API、配置/日志安全、systemd/logon-task 后台运行、Linux/Windows 安装包与运维脚本。
 - relay 仍只按节点公钥转发每个会话的 E2E 数据；不做通用代理、跨节点路由、账号体系、服务代理、用户态 TCP 栈、默认出口/WAN 代理或公网 NAT。
 
 ## 15. 安全边界
@@ -271,3 +273,20 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
 - 每个 relay 会话独立 E2E 密钥/序列；relay 不持有会话密钥、不解析载荷；日志不输出私钥、E2E 会话密钥或 IP 包明文。
 - 每个 peer 有独立有界队列和清理路径；慢/断开 peer 不阻塞其他 peer；共享服务失败只影响依赖该服务的 peer。
 - Wintun 是外部可选运行依赖；仓库不分发 DLL，不调用会删除共享驱动的 API；测试临时 DLL 和身份文件在验证后删除。
+- 管理 API 只绑定字面 loopback，token/CSRF/同源/无 CORS/CSP 限制本地浏览器滥用；token 只存在 0600 文件，不予日志/API 返回；管理 API 只读身份路径/公钥，没有覆盖身份端点；配置使用严格 schema、.bak、原子 0600 写入和失败回滚；日志/API 在输出前脱敏且不含载荷、私钥、E2E/session key 或 token。
+- 管理核心仍复用现有 mesh/control/relay/gateway 包，不复制协议/ACL/网关逻辑；管理服务只控制一个本地节点，不提供远程/云管理或控制面服务端管理；Linux systemd 以 root 运行（需 TUN/网关能力），Windows 使用受限 state ACL 的管理员 logon task，不打包 Wintun DLL，不伪装原生 Windows Service/托盘；停止/重启/退出通过原 context 清理路径执行。
+
+## 16. 本地管理界面、服务化与发布（P3E）
+
+- **进程形态**：`ltmeshd --manage` 在同一进程内包含管理服务器（`internal/manage`）和受管核心。核心通过 `CoreRunner` 回调启动，管理服务器用 context 的取消/等待实现停止/重启；实际核心仍调用现有 `runControlMode`/`mesh.RunWithStatus`，不复制 mesh/control/relay/rendezvous/gateway 协议或 ACL 逻辑。管理服务器在核心停止或核心启动失败时仍保持 loopback API/UI 可用。`--manage-no-auto-start` 可先起 UI 再手动启动核心。
+- **传输与认证**：HTTP 只绑定字面 loopback IPv4/IPv6 地址（默认 `127.0.0.1:7781`）；非 loopback 地址在 manager 创建和监听前验证并拒绝。除 `/api/health` 外，管理 API 需要随机 bearer token（首次启动生成 32 字节随机 hex，以 0600 原子写入 token 文件；不会写入日志/API）。写请求要求 `X-LTmesh-CSRF: 1`、同源 `Origin`（若提供）、`Sec-Fetch-Site` 非跨站；不发送 CORS 头，OPTIONS 405。停止/重启核心和配置回滚还要求显式 `X-LTmesh-Confirm`/`confirm`。页面使用 `sessionStorage` 保存 token，不把 token 放入 URL/HTML/日志。
+- **UI**：`internal/manage/web/*` 通过 Go `embed` 编入二进制，无前端构建链、无外部 CDN。状态页显示 identity/name/public key/虚拟 IP/control/lease/TTL、peer 链路类型与收发/丢包、services、LAN routes、核心运行/上次动作/错误；配置页包含 control/static 字段、peer/services/LAN routes 表格、allowed_peers 多选、高级 JSON、校验/保存/恢复备份、Windows Wintun DLL 设置；日志页有级别/行数过滤；核心操作有确认框。静态资源带 CSP/无 CORS/nosniff/no-referrer/frame-ancestors 限制。
+- **状态数据**：`mesh.Node.Snapshot` 在并发安全下读取 peer link 类型、连接状态和原子 tx/rx/drop 计数；控制层 reporter 合并 lease/members/services/routes。管理 API 只输出安全状态字段，不输出私钥、E2E/session key、数据载荷或 token；`identity` 只返回路径和公钥，配置响应只返回经过严格解析的节点配置（节点配置本来不含私钥）。
+- **配置与身份**：`GET/PUT /api/config` 通过 `config.Parse` 做完整 JSON/unknown-field/config 语义校验；保存前把旧文件写为 `<config>.bak`，再同目录临时文件、fsync、0600、原子 rename；校验/写入失败不改变旧文件。`/api/config/rollback` 校验备份后交换回滚；`/api/config/validate` 只校验不写入。配置 API 不接受路径参数；身份文件只通过 `--identity` 加载/创建，`/api/identity` 只读，无覆盖接口；安装器也只在文件不存在时创建。`wintun_dll` 作为独立 management setting 保存，不污染严格节点 schema。
+- **日志**：`manage.LogRing` 是有界内存 buffer，按 info/warn/error 推断级别；所有行在进入 API/文件前删除本地私钥 hex 和 `private_key/session_key/e2e_key/secret/password/token/authorization` 赋值。可选 `--manage-log-file` 用 0600、2 MiB 上限、2 个轮转备份；Linux systemd 默认 journald，Windows logon task 写受限状态目录日志。日志不包含 token、私钥、session key、载荷或认证头。
+- **服务化**：
+  - Linux tar.gz 包含 `share/ltmesh/ltmesh.service`；systemd unit 以 root（UMask 0077、NoNewPrivileges、PrivateTmp、ProtectHome、ProtectSystem=yes）运行 `ltmeshd --manage`，config `/etc/ltmesh/config.json`、identity `/var/lib/ltmesh/identity.json`、state/token `/var/lib/ltmesh`，journald 日志；停止服务经 Manager context 调用核心清理 TUN/routes/网关规则。安装脚本还支持 `--prefix DIR --no-systemd` 做隔离验证和普通用户非服务方式。
+  - Windows 不实现原生 Windows Service/托盘；zip 中 `install.ps1` 在管理员 PowerShell 下安装到 Program Files、受限 ProgramData state/log/identity/token，并注册最高权限的 logon Scheduled Task 运行 `ltmeshd --manage`，创建 Start Menu URL。卸载脚本先调用本地 `/api/core/stop` 做 TUN/路由清理，再停止任务/进程；`-Purge` 删除用户配置/状态。Wintun DLL 不打包，由用户提供并可在 UI settings 或安装参数配置；TUN 仍需管理员权限。
+- **发布**：根 `VERSION` 是唯一版本来源，构建时通过 `-ldflags -X ltmesh/internal/version.Version=...` 注入，`internal/version` 单测校验与 VERSION 一致；`scripts/build-release.sh` 使用 `CGO_ENABLED=0`、`-trimpath -buildvcs=false` 构建 Linux/Windows/amd64，生成 tar.gz/zip；`scripts/check-release.py` 检查必需文件、顶层路径和禁止项（DLL、真实 config/identity、日志/token/state/测试文件、示例配置中的 64-hex key）。包不含身份、配置、日志、状态或 Wintun DLL。
+- **验证**：Linux `demo-manage-netns.sh` 在隔离 netns 启动控制/rendezvous/relay、manager 和 peer，验证 loopback API/token/CSRF/Origin、内嵌 UI、status 与 peer/lease/LAN route、日志脱敏/限额、配置校验/原子保存/备份、API 停止/启动/重启后真实 TUN/iptables/ip_forward 清理与重装、manager 退出清理和 token/identity/log 0600 权限；单元测试覆盖 loopback 拒绝、认证/CSRF/CORS、配置 unknown-field/备份/回滚、identity 不变、status 与 fake core、settings 持久化、日志脱敏/过滤/轮转。发布脚本生成并检查 Linux tar.gz 和 Windows zip；Windows 单元测试覆盖 manage 及全部旧包，真实管理员 TUN/Wintun 实机受当前非管理员环境阻塞。
+- **限制**：不做远程/公网管理、账号体系、云托管、自动升级、Windows Service/托盘、移动端；不做动态热更新/断线重连；管理核心目前只运行一个节点配置，不提供控制面/relay/rendezvous 服务端的管理；核心配置变化需保存后手动重启核心。P3D Windows 网关 forwarding/NAT 未实现限制保持。

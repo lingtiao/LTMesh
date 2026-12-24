@@ -1,6 +1,6 @@
-# ltmesh P0/P1/P2A/P2B/P3A/P3B/P3C/P3D/P3D.1 线协议
+# ltmesh P0/P1/P2A/P2B/P3A/P3B/P3C/P3D/P3D.1/P3E 线协议
 
-P3D 不修改 P0/P1/P2A/P2B/P3A 的数据面/控制面线格式，也不修改 P3B IPAM/租约/成员同步字段；ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷、rendezvous 协议、relay 控制协议、relay 帧和 E2E 记录层均保持不变。P3B 新增独立控制服务协议（ALPN `ltmesh-control/1`）和自动模式语义：节点认证后获取虚拟 IP 租约与已授权成员列表，再以同步结果启动 mesh。P3C 在同一控制服务协议版本内增加服务登记/发现消息（`publish_services`/`sync_services`），并在节点配置和共享 mesh 层增加服务定义与数据面 ACL；ACL 不改变线格式，只过滤进入 TUN 的 peer IPv4 包。P3D 在同一控制协议版本内增加 LAN 路由登记/发现消息（`publish_routes`/`sync_routes`）、节点配置 `lan_interface`/`lan_routes`/peer `lan_routes`，以及最长前缀路由和网关 ACL；不改变 peer/relay/E2E 线格式。P3D.1 在不改变协议版本和字段的前提下把 LAN 路由 active 状态绑定到网关当前控制连接：只有当前连接最新 `publish_routes` 的路由才会被 `sync_routes` 返回；持久化状态只保存最近发布 metadata，不代表当前授权；新增错误码 `stale_connection`。P3A 增加了多 peer 语义：一个节点一个 TUN、多个 peer `/32`、共享 UDP socket/QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个支持多会话的 relay 连接。P2A 新增独立 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立 relay 控制协议、relay 帧和端到端加密记录层。
+P3D 不修改 P0/P1/P2A/P2B/P3A 的数据面/控制面线格式，也不修改 P3B IPAM/租约/成员同步字段；ALPN 仍为 `ltmesh/0`，TLS 1.3 双向认证、控制握手 `LTMESH/0` / `OK`、QUIC datagram 原始 IPv4 载荷、rendezvous 协议、relay 控制协议、relay 帧和 E2E 记录层均保持不变。P3B 新增独立控制服务协议（ALPN `ltmesh-control/1`）和自动模式语义：节点认证后获取虚拟 IP 租约与已授权成员列表，再以同步结果启动 mesh。P3C 在同一控制服务协议版本内增加服务登记/发现消息（`publish_services`/`sync_services`），并在节点配置和共享 mesh 层增加服务定义与数据面 ACL；ACL 不改变线格式，只过滤进入 TUN 的 peer IPv4 包。P3D 在同一控制协议版本内增加 LAN 路由登记/发现消息（`publish_routes`/`sync_routes`）、节点配置 `lan_interface`/`lan_routes`/peer `lan_routes`，以及最长前缀路由和网关 ACL；不改变 peer/relay/E2E 线格式。P3D.1 在不改变协议版本和字段的前提下把 LAN 路由 active 状态绑定到网关当前控制连接：只有当前连接最新 `publish_routes` 的路由才会被 `sync_routes` 返回；持久化状态只保存最近发布 metadata，不代表当前授权；新增错误码 `stale_connection`。P3E 不改变节点数据面、rendezvous、relay、控制面或配置字段，只新增仅监听 loopback 的本地管理 HTTP API/静态 UI；管理 API 不属于节点组网线协议，不接收/转发 TUN 数据，也不替代控制面/relay/ACL。P3A 增加了多 peer 语义：一个节点一个 TUN、多个 peer `/32`、共享 UDP socket/QUIC transport、一个多 peer 直连 listener、一个 rendezvous 连接和一个支持多会话的 relay 连接。P2A 新增独立 rendezvous 控制协议和 UDP 打洞探测包；P2B 新增独立 relay 控制协议、relay 帧和端到端加密记录层。
 
 ## 1. 数据面传输
 
@@ -447,7 +447,7 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 - relay 客户端支持同一节点连接上的多个并发会话，按 peer 公钥和 session ID 映射；服务端同一连接的控制流并发处理；不做跨节点路由或通用代理
 - Windows 侧 TUN 的创建需要管理员权限；`--print-key`、`ltmesh-server`、`ltmesh-relay`、`ltmesh-control` 不需要；Windows 防火墙不由本程序修改
 - relay 有注册/会话/帧/队列/速率/字节预算限制；未配置 relay 时，端口受限 NAT 后的双方仍会直连失败
-- 当前仍无账号/激活、自动断线重连、GUI、移动端、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、跨节点路由；relay 不是通用 VPN 服务，控制服务也不转发数据。P3C 已提供服务发布/发现和数据面 ACL，P3D 已提供 LAN 网关/子网路由（Windows 网关未实现）。
+- 当前仍无账号/激活、自动断线重连、远程管理/云托管、移动端、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、跨节点路由；relay 不是通用 VPN 服务，控制服务也不转发数据。P3C 已提供服务发布/发现和数据面 ACL，P3D 已提供 LAN 网关/子网路由（Windows 网关未实现），P3E 已提供 loopback 本地管理 API/UI。
 
 ## 12. 多 peer 配置模式（P3A）
 
@@ -535,7 +535,7 @@ version(1) | type=4(1) | sequence(8，大端) | ciphertext_length(4，大端) | 
 - 单 peer `--listen`/`--connect`、`--rendezvous`、`--relay`/`--force-relay` 的线格式和行为保持不变。
 - `--config` 与单 peer flag 互斥；`--print-key` 优先且不需要 TUN/读取配置；`--wintun-dll` 仍通过 CLI 提供。
 - 本节描述静态多 peer 模式（`virtual_ip` 与 `peers` 必填）。自动虚拟 IP/成员同步模式使用 `control`/`control_key`/`network`，`peers` 必须省略，`virtual_ip` 可省略或作为 preferred 兼容写法；完整协议见第 13 节。
-- 多 peer 模式不做账号、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、GUI、移动端、断线重连或跨节点路由；Windows 不做 LAN 网关 IPv4 forwarding/NAT。
+- 多 peer 模式不做账号、服务代理/用户态 TCP 栈、默认出口/WAN 代理、公网 NAT、原生 GUI、远程管理、移动端、断线重连或跨节点路由；Windows 不做 LAN 网关 IPv4 forwarding/NAT。
 
 ## 13. 控制服务协议（P3B/P3C/P3D）
 
@@ -741,3 +741,43 @@ owner_public_key(64 位小写十六进制；publish 请求可空/校验，
 - 客户端 LAN 入站 ACL：源可为该 gateway peer 的虚拟 IP，或该 peer 有授权的 LAN CIDR 内地址；目标必须是本地虚拟 IP；LAN 源返回包必须匹配本机有界 outbound flow（TCP/UDP 使用实际远端目的 IP + 本地/远端端口，ICMP Echo 使用 id/seq）；无 outbound 状态、未授权 gateway/LAN CIDR、跨 gateway link 的 LAN 源包丢弃。P3C 的服务访问、ICMP Echo 和对 peer 服务主动访问返回保持兼容。
 - Linux 网关转发/NAT：网关 TUN 收到的授权 peer→LAN 包写入 TUN，由内核按 LAN 路由从 `lan_interface` 转发；返回包按目的 peer `/32` 路由到 TUN 并发回。仅对配置 route/接口安装 `LTM3D-F...` FORWARD 链和（masquerade=true 时）`LTM3D-N...` NAT 链；链规则只匹配授权 peer 源、LAN CIDR、出接口和 TUN/入接口；`MASQUERADE` 仅匹配授权 peer 源/指定 LAN CIDR/出 `lan_interface`；对已配置 peer 的 TUN 来源未匹配流量 DROP 兜底；必要时把 `ip_forward` 从 0 设 1，退出恢复；退出/失败删除本进程跳转/链并恢复，不 flush 用户规则、不改默认路由、不删除用户已有规则；命令通过参数数组执行，失败明确报错并回滚；缺 `iptables`/接口/路由时启动失败。
 - Windows：客户端支持 LAN 前缀路由安装和共享 ACL；Windows 网关 IPv4 forwarding/NAT 未实现，配置 `lan_routes` 在打开 TUN 前明确失败。真实 Windows↔Linux LAN 路由/网关 TUN 联调需要管理员权限和用户提供的 `wintun.dll`。
+
+## 14. 本地管理 HTTP API（P3E）
+
+本节是 `ltmeshd --manage` 的本地管理面，不是节点组网线协议；它不改变 ALPN、TLS 公钥认证、控制面消息、relay 帧或数据面格式。
+
+### 14.1 绑定、认证与浏览器防护
+
+- 管理 HTTP 只监听字面 loopback IP（默认 `127.0.0.1:7781`）；`--manage-addr` 对 `0.0.0.0`、`::`、空 host、非 loopback 地址在启动前明确拒绝。当前没有远程监听模式。
+- 除 `GET /api/health`（仅返回 `{ok,version}`）外，所有 `/api/*` 要求 `Authorization: Bearer <token>`；token 为首次启动生成的 32 字节随机 hex，保存在 `--manage-token-file`（默认 `<state-dir>/management.token`，0600）或显式测试选项。token 不写入日志、HTML、URL 或载入配置文件。
+- 所有写请求（POST/PUT/PATCH/DELETE）还要求 `X-LTmesh-CSRF: 1`；若带 `Origin`，必须是 `http://<请求 Host>`；若带 `Sec-Fetch-Site`，只接受 `same-origin`/`none`。服务器从不发送 `Access-Control-Allow-Origin`，`OPTIONS` 返回 405。停止/重启核心和配置回滚还要求 `X-LTmesh-Confirm: true/1/yes`（或 `?confirm=true/1/yes`）；UI 同时显示确认框。
+- 静态 UI 带 CSP `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`，以及 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。API 响应 `Cache-Control: no-store`。
+- `--manage-log-file` 为可选的 0600 轮转日志；Linux systemd 默认 journald/标准错误；Windows 安装器使用受限状态目录日志。
+
+### 14.2 管理数据模型
+
+- `GET /api/status` 返回字段：
+  - `version`：来自根 `VERSION`/`internal/version.Version`；
+  - `identity`：`path`（身份文件路径）和 `public_key`；
+  - `node`：`name`、`public_key`、`virtual_ip`、`mode`（control/static）、`config_path`、`config_exists`、`config_error`；
+  - `core`：`running`、`started_at`、`last_action`、`last_action_at`、`last_error`；
+  - `control`：`enabled`、`connected`、`network`、`lease`（`virtual_ip`、`network`、`ttl_seconds`、`remaining_seconds`、`expires_at`、`members[name/public_key/virtual_ip]`）；
+  - `peers[]`：`name`、`public_key`、`virtual_ip`、`lan_routes`、`relay_allowed`、`force_relay`、`connected`、`path`（`direct`/`relay`，离线为空）、`tx_packets`/`tx_bytes`/`tx_drops`、`rx_packets`/`rx_bytes`/`rx_drops`；
+  - `services[]`：`name`、`protocol`、`port`、`allowed_peers`；
+  - `lan_routes[]`：`name`、`cidr`、`allowed_peers`、`masquerade`；
+  - `unknown_drops`：mesh 未知目的丢弃计数。
+- `GET /api/identity` 等同于 `status.identity`；没有身份写入端点。
+- `GET /api/config` 返回 `{path,exists,valid,error,config,backup_path,backup_exists}`；`config` 是通过 `config.Parse` 的规范化 JSON。`valid=false` 时携带 `error`，不返回未经验证的 raw 内容。
+- `PUT /api/config` 请求体为节点配置 JSON 对象；服务端用 `config.Parse(data, local_public_key)` 校验（未知字段拒绝、所有 P3A–P3D 语义、control/static 互斥）；先把旧文件保存为 `<path>.bak`，再用同目录临时文件 + fsync + 0600 + rename 原子替换。响应同 config view，运行中核心时带 `restart_required: true`。校验/写失败不改旧文件。`POST /api/config/validate` 只校验并返回规范化 `config`；请求非法 JSON/未知字段验证时返回 400。`POST /api/config/rollback` 校验备份后交换回滚，需显式确认；无备份返回 400。
+- `POST /api/core/start` 加载并验证当前 config 后启动核心；配置缺失/非法分别返回 409/400，其他启动/TUN 错误返回 500 并记录 `core.last_error`。`stop`/`restart` 需确认；停止等待核心完成 TUN、路由、LAN 网关 iptables/NAT、`ip_forward`、peer 和 control 清理。核心运行/退出状态在后续 `GET /api/status` 可见。
+- `GET /api/logs?level=all|info|warn|error&limit=N`：最多返回 1000 行，默认 200；每行 `{time,level,message}`；level=warn 包含 warning/error；非法 level/limit 返回 400。返回内容先脱敏本地私钥 hex 和 `private_key/session_key/e2e_key/secret/password/token/authorization` 赋值，不含载荷。
+- `GET /api/services` → `{services:[...]}`；`GET /api/routes` → `{lan_routes:[...]}`。
+- `GET/PUT /api/settings` 管理 `wintun_dll`（独立于节点 config 的 `<state-dir>/settings.json`，0600）；PUT 拒绝未知字段；修改运行中核心时返回 `restart_required`。`wintun_dll` 不写入节点配置，不被打包。
+- `--manage-no-auto-start` 使管理服务不自动启动核心；否则启动管理服务时尝试加载 config 并启动核心，失败只记录 `last_error`，API/UI 继续可用。
+
+### 14.3 状态来源和安全边界
+
+- peer 运行时状态来自 `internal/mesh.Node.Snapshot`：只在锁保护下读取 link 状态/路径，计数使用 atomic，读取时不解析数据包；control lease/members 来自现有 control 客户端状态。管理 reporter 不改变核心 ACL/路由决策。
+- 管理 API 不返回身份私钥、E2E/session 密钥、管理 token、HTTP Authorization 头或载荷；节点 config 本身不包含这些秘密。配置/身份/token/settings/log/state 文件权限由 manager/安装器限制；日志/API 只暴露路径和公钥。
+- 通用管理 API 不暴露任意路径读写；config 路径固定为启动参数，token/settings 位于管理 state 目录；无远程管理、无云托管、无控制面/relay/rendezvous 服务端管理。
+- 本地管理 API 与核心生命周期在同一进程，但核心仍通过原有 context 清理路径停止；管理服务不复制协议、relay、ACL 或网关逻辑。启用管理 API 不改变 P0–P3D.1 的线协议和清理语义。

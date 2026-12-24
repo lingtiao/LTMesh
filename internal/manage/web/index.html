@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ltmesh management</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="login-panel" class="login-panel">
+  <form id="login-form" class="login-card">
+    <h1>ltmesh</h1>
+    <p class="muted">Local management is protected by a bearer token. The token is stored in the local token file (default <code>&lt;state-dir&gt;/management.token</code>) and is never displayed by the API.</p>
+    <label for="token-input">Management token</label>
+    <input id="token-input" type="password" autocomplete="off" spellcheck="false" required>
+    <button type="submit" class="primary">Sign in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="brand"><span class="logo">lt</span>ltmesh <span id="app-version" class="badge"></span></div>
+    <div class="identity"><span id="identity-key" class="mono"></span><button id="logout-button" class="secondary">Sign out</button></div>
+  </header>
+  <nav class="tabs" aria-label="Sections">
+    <button class="tab active" data-tab="status">Status</button>
+    <button class="tab" data-tab="config">Configuration</button>
+    <button class="tab" data-tab="logs">Logs</button>
+  </nav>
+  <main>
+    <section id="status-panel" class="panel">
+      <div class="panel-head">
+        <h2>Node status</h2>
+        <div class="actions">
+          <button id="start-button" class="primary">Start core</button>
+          <button id="restart-button" class="secondary">Restart core</button>
+          <button id="stop-button" class="danger">Stop core</button>
+        </div>
+      </div>
+      <p id="status-message" class="message" role="status"></p>
+      <div class="grid cards">
+        <article class="card"><h3>Identity</h3><dl><dt>Name</dt><dd id="status-name">-</dd><dt>Public key</dt><dd id="status-public-key" class="mono wrap">-</dd><dt>Virtual IP</dt><dd id="status-virtual-ip">-</dd><dt>Mode</dt><dd id="status-mode">-</dd></dl></article>
+        <article class="card"><h3>Core</h3><dl><dt>State</dt><dd id="status-core-state">-</dd><dt>Started</dt><dd id="status-started">-</dd><dt>Last action</dt><dd id="status-last-action">-</dd><dt>Last error</dt><dd id="status-last-error" class="error wrap">-</dd></dl></article>
+        <article class="card"><h3>Control plane</h3><dl><dt>Enabled</dt><dd id="status-control-enabled">-</dd><dt>Connected</dt><dd id="status-control-connected">-</dd><dt>Network</dt><dd id="status-control-network">-</dd><dt>Lease</dt><dd id="status-lease">-</dd><dt>TTL remaining</dt><dd id="status-ttl">-</dd></dl></article>
+        <article class="card"><h3>Configuration</h3><dl><dt>Path</dt><dd id="status-config-path" class="mono wrap">-</dd><dt>Exists</dt><dd id="status-config-exists">-</dd><dt>Error</dt><dd id="status-config-error" class="error wrap">-</dd><dt>Version</dt><dd id="status-version">-</dd></dl></article>
+      </div>
+      <h3>Peers</h3>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Virtual IP</th><th>Public key</th><th>Path</th><th>Connected</th><th>TX</th><th>RX</th><th>Drops</th><th>LAN routes</th></tr></thead><tbody id="status-peers"></tbody></table></div>
+      <h3>Published services</h3>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Allowed peers</th></tr></thead><tbody id="status-services"></tbody></table></div>
+      <h3>LAN routes (gateway)</h3>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>CIDR</th><th>Masquerade</th><th>Allowed peers</th></tr></thead><tbody id="status-routes"></tbody></table></div>
+      <p class="muted">Unknown-destination drops: <span id="status-unknown-drops">0</span>. Windows gateway forwarding/NAT is not implemented; Linux gateway requires iptables and root/CAP_NET_ADMIN.</p>
+    </section>
+
+    <section id="config-panel" class="panel" hidden>
+      <div class="panel-head"><h2>Configuration</h2><div class="actions"><button id="refresh-config-button" class="secondary">Reload from disk</button></div></div>
+      <p id="config-message" class="message" role="status"></p>
+      <div id="structured-config">
+        <fieldset><legend>Node and transport</legend><div class="form-grid">
+          <label>Mode<select id="cfg-mode"><option value="control">control (auto IP)</option><option value="static">static peers</option></select></label>
+          <label>Name<input id="cfg-name" type="text" maxlength="64" autocomplete="off"></label>
+          <label>Virtual IP<input id="cfg-virtual-ip" type="text" placeholder="10.200.0.10 (optional in control mode)"></label>
+          <label>Control server<input id="cfg-control" type="text" placeholder="203.0.113.10:7780"></label>
+          <label>Control public key<input id="cfg-control-key" type="text" class="mono"></label>
+          <label>Network<input id="cfg-network" type="text" placeholder="net-a"></label>
+          <label>Preferred virtual IP<input id="cfg-preferred-vip" type="text"></label>
+          <label>Rendezvous<input id="cfg-rendezvous" type="text" placeholder="203.0.113.10:7778"></label>
+          <label>Rendezvous public key<input id="cfg-server-key" type="text" class="mono"></label>
+          <label>Relay<input id="cfg-relay" type="text" placeholder="203.0.113.10:7779"></label>
+          <label>Relay public key<input id="cfg-relay-key" type="text" class="mono"></label>
+          <label>TUN<input id="cfg-tun" type="text" placeholder="ltmesh0"></label>
+          <label>MTU<input id="cfg-mtu" type="number" min="68" max="4096"></label>
+          <label>UDP listen<input id="cfg-udp-listen" type="text" placeholder="0.0.0.0:0"></label>
+          <label>Rendezvous wait<input id="cfg-rendezvous-wait" type="text" placeholder="30s"></label>
+          <label>Punch timeout<input id="cfg-punch-timeout" type="text" placeholder="20s"></label>
+          <label>Relay wait<input id="cfg-relay-wait" type="text" placeholder="30s"></label>
+          <label class="check"><input id="cfg-force-relay" type="checkbox">Force relay</label>
+          <label>LAN interface (Linux gateway only)<input id="cfg-lan-interface" type="text" placeholder="lan0"></label>
+        </div></fieldset>
+
+        <fieldset><legend>Peers (static mode)</legend><p class="muted">Control mode gets peers from the control service; use this table for static mode. <code>lan_routes</code> lists LAN CIDRs behind that gateway.</p><button id="add-peer-button" class="secondary" type="button">Add peer</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Public key</th><th>Virtual IP</th><th>Relay</th><th>Force relay</th><th>LAN routes</th><th></th></tr></thead><tbody id="config-peers"></tbody></table></div></fieldset>
+
+        <fieldset><legend>Published services</legend><button id="add-service-button" class="secondary" type="button">Add service</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Allowed peers</th><th></th></tr></thead><tbody id="config-services"></tbody></table></div></fieldset>
+
+        <fieldset><legend>LAN gateway routes (Linux gateway only)</legend><p class="muted">Windows does not implement gateway forwarding/NAT. A route CIDR cannot contain the local/peer virtual IP or be 0.0.0.0/0.</p><button id="add-route-button" class="secondary" type="button">Add LAN route</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>CIDR</th><th>Masquerade</th><th>Allowed peers</th><th></th></tr></thead><tbody id="config-routes"></tbody></table></div></fieldset>
+
+        <fieldset><legend>Advanced JSON</legend><p class="muted">The JSON editor is authoritative when you click Validate or Save. Unknown fields are rejected and never silently dropped.</p><textarea id="config-json" rows="18" spellcheck="false" class="mono"></textarea><div class="actions"><button id="apply-json-button" class="secondary" type="button">Apply JSON to form</button><button id="validate-button" class="primary" type="button">Validate</button><button id="save-button" class="primary" type="button">Save configuration</button><button id="rollback-button" class="danger" type="button">Restore previous backup</button></div></fieldset>
+      </div>
+      <fieldset><legend>Management settings</legend><div class="form-grid"><label>Windows Wintun DLL path<input id="settings-wintun-dll" type="text" placeholder="C:\Program Files\ltmesh\wintun.dll"></label></div><div class="actions"><button id="save-settings-button" class="secondary" type="button">Save settings</button></div><p class="muted">The DLL is never bundled. Restart the core after changing this setting.</p></fieldset>
+      <p id="backup-info" class="muted"></p>
+    </section>
+
+    <section id="logs-panel" class="panel" hidden>
+      <div class="panel-head"><h2>Logs</h2><div class="actions"><label class="inline">Level<select id="logs-level"><option value="all">all</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></label><label class="inline">Lines<input id="logs-limit" type="number" min="1" max="1000" value="200"></label><button id="refresh-logs-button" class="secondary" type="button">Refresh</button></div></div>
+      <p class="muted">Logs are redacted, limited, and never include private keys, E2E keys, token values, or packet payloads.</p>
+      <pre id="logs-output" class="logs"></pre>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
