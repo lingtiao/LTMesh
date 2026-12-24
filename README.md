@@ -1,8 +1,8 @@
 # ltmesh
 
-`ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，首发以 Windows + Linux 为目标平台。
+`ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，目标平台为 Windows、Linux 和 OpenWrt。
 
-当前仓库处于 **P3E 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL 和 P3D/P3D.1 的 LAN 网关/子网路由之上，提供可日常使用的 P3E 管理界面与交付能力：`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P4A 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由和 P3E 的本地管理/交付能力之上，增加 OpenWrt 24.10/25.12 网关与打包支持：24.10 使用 opkg `.ipk`，25.12 使用 apk-tools 未签名 `.apk`，由官方 OpenWrt SDK 生成；包内无 systemd，使用 procd、`/etc/ltmesh` 持久配置/身份/token 和 fw4/nftables 网关后端，管理 UI 仍只监听 loopback 并通过 SSH 隧道访问。桌面/服务器 Linux 继续使用 systemd + iptables 网关，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -15,7 +15,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 如果未来要随产品一起分发 `wintun.dll`，必须由项目方先完成相关许可证评估或另行取得授权；本轮不做该判断，也不擅自更改本项目许可证。
 - 完整事实记录和放置方式见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
-## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E）
+## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A）
 
 - Ed25519 设备身份（公钥即节点身份）与 `--print-key`
 - 自签 Ed25519 证书，TLS 1.3 双向认证，公钥固定校验
@@ -41,8 +41,9 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - LAN 网关 `lan_interface`/`lan_routes`：网关发布 LAN CIDR 和显式 `allowed_peers`；控制面按 owner 身份登记/同步/替换路由；客户端自动安装授权 LAN 路由，静态模式可从 peer 本地 `lan_routes` 获取；支持最长前缀匹配和未知目标丢弃
 - Linux 网关转发/NAT：按授权 peer、目标 LAN CIDR 和 `lan_interface` 安装有界 FORWARD/NAT 规则，按需启用 `ip_forward`，退出回滚/清理且不修改 WAN 默认路由；Windows 仅支持客户端 LAN 路由，网关功能明确未实现
 - P3E 管理界面与交付：`--manage` 本地管理 API/内嵌 Web UI（loopback + bearer token + CSRF/同源 + CSP）、安全配置保存/校验/备份/回滚、脱敏有界日志、核心启动/停止/重启、服务/路由/peer 状态；Linux systemd/tar.gz 安装脚本、Windows 管理员安装/卸载/开机任务；可重复发布构建与包内容检查
+- P4A OpenWrt 网关与打包：24.10 opkg `.ipk`、25.12 apk-tools `.apk`（未签名，官方 SDK 打包）；procd 服务、`/etc/ltmesh` 持久配置/身份/token、loopback 管理经 SSH 隧道；fw4 原生 UCI include 的 nftables forward/srcnat 网关后端（授权 peer → 显式 LAN CIDR、按需 NAT、peer 来源兜底 DROP、`ip_forward` 保存/恢复、fw4 reload 保留规则、崩溃/停止/卸载清理）；桌面 Linux 仍为 iptables 网关
 
-当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务、自动升级；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现。
+当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务、自动升级、macOS/Android/iPhone；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
 
 ## 构建
 
@@ -66,7 +67,16 @@ GOOS=windows GOARCH=amd64 go build -o bin/ltmeshd.exe ./cmd/ltmeshd
 GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-server.exe ./cmd/ltmesh-server
 GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-relay.exe ./cmd/ltmesh-relay
 GOOS=windows GOARCH=amd64 go build -o bin/ltmesh-control.exe ./cmd/ltmesh-control
+
+# OpenWrt 静态核心（fw4/nftables 后端由 openwrt build tag 选择）
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags openwrt -o bin/ltmeshd-openwrt ./cmd/ltmeshd
+
+# 用官方 OpenWrt SDK 生成 24.10 .ipk / 25.12 .apk（需对应 SDK）
+sh scripts/build-openwrt.sh --sdk /path/to/openwrt-sdk-24.10.8 --version 24.10 --goarch amd64 --arch x86_64 --out dist/openwrt
+sh scripts/build-openwrt.sh --sdk /path/to/openwrt-sdk-25.12.7 --version 25.12 --goarch amd64 --arch x86_64 --out dist/openwrt
 ```
+
+OpenWrt 的安装、procd、SSH 隧道、fw4 规则、升级/卸载和真实验证记录见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
 
 ## Windows 依赖：wintun.dll（用户自备）
 
@@ -543,6 +553,9 @@ sudo sh scripts/demo-manage-netns.sh
 
 # P3E：构建 Linux tar.gz 与 Windows zip 并检查包内容（无 wintun.dll/身份/日志/状态/测试文件）
 sh scripts/build-release.sh
+
+# P4A：OpenWrt 后端单测（不需要 fw4，只验证 nft 规则生成）
+go test -tags openwrt ./internal/gateway
 ```
 
 这些脚本要求 root、`ip`、`ping` 和 `/dev/net/tun`；double-NAT/单侧 NAT 相关脚本还要求 `iptables`，控制面脚本还要求 `timeout`，P3C 服务脚本还要求 `python3`，P3D 网关脚本要求 `python3` 和 `iptables`（网关转发/NAT），P3E 管理脚本要求 `curl`、`python3` 和 `iptables`。脚本自行创建/删除 netns、veth、bridge、NAT 规则、临时身份、临时配置、状态文件和日志，退出时清理进程。`demo-relay-*`、`demo-multipeer-*`、`demo-control-*`、`demo-services-*`、`demo-gateway-*` 和 `demo-manage-*` 脚本使用本仓库构建的 `bin/ltmeshd`、`bin/ltmesh-server`、`bin/ltmesh-relay` 和 `bin/ltmesh-control`。
@@ -551,7 +564,7 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 
 ## 当前验证状态
 
-- Linux `go vet ./...`、`go test -count=1 ./...` 通过；`-race` 在 `e2e`、`relay`、`p2p`、`rendezvous`、`tunnel`、`config`、`mesh`、`control` 上通过。
+- Linux `go vet ./...`、`go test -count=1 ./...`、`go test -tags openwrt ./internal/gateway` 通过；`-race` 在 `e2e`、`relay`、`p2p`、`rendezvous`、`tunnel`、`config`、`mesh`、`control`、`gateway`、`manage`、`version` 上通过。
 - Linux netns 手工直连回归通过：双向 ping 与 1172 字节 payload。
 - Linux netns 单侧 NAT 集成通过：公网节点 + MASQUERADE 后的节点经 rendezvous 注册/查询、UDP 打洞、QUIC 固定公钥认证，双向 ping 和 1172 字节 payload 通过。日志显示公网节点先尝试 observed 地址失败，随后从对端探测包学习到 reflexive 地址并直连成功。
 - Linux netns 双侧 NAT 集成通过：直连在 `--punch-timeout` 内失败后自动回退 relay；relay 认证/注册/会话/E2E 握手成功；双向 ping 和 1172 字节 payload 通过。日志显示 direct 失败原因、relay session ID 和最终 `remote=relay:<session-id>`。
@@ -570,6 +583,9 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - Linux netns P3E 管理集成通过：隔离 netns 中启动 control/rendezvous/relay、manager 和 peer；manager 拒绝 `0.0.0.0` 管理监听，创建 0600 token/identity/日志/config，loopback API 对无 token 返回 401、跨源/缺 CSRF 返回 403、无 CORS 头；内嵌 UI/JS 可访问且显示状态、lease、已连接 peer（direct/relay 路径与统计）、LAN route；配置 validate/保存/backup/unknown-field 拒绝、运行中保存提示重启；日志 API/文件脱敏并限制行数；API stop 后 TUN、`LTM3D-*` filter/nat 规则和 `ip_forward` 全部清理；API start/restart 重新安装 TUN/规则并使用新配置；manager SIGTERM 后同样清理，token/identity/log/config 权限为 0600。脚本重复通过，无进程/netns 残留。
 - P3E 管理单元测试通过：非 loopback 地址拒绝、token/health/CSRF/Origin/Sec-Fetch-Site/CORS、配置未知字段/非法值/原子替换/备份/回滚/0600、身份文件不被 API/配置修改、status 与 fake core 的 lease/peer/service/route 一致、核心启动/停止/重启、settings 持久化、日志脱敏/过滤/轮转、API 不返回私钥/token、版本与 VERSION 一致。
 - 发布包验证通过：`scripts/build-release.sh` 生成 `ltmesh-0.4.0-linux-amd64.tar.gz` 与 `ltmesh-0.4.0-windows-amd64.zip`，`check-release.py` 检查必需文件和禁止项（无 wintun.dll/config/identity/日志/token/state/测试二进制，示例配置无真实 64-hex key）；Linux `--prefix` 安装、默认卸载保留 config/identity、`--purge` 删除配置/状态均验证；systemd unit 通过加载/verify（宿主 snapd 的无关警告除外）；PowerShell 脚本语法解析通过，非管理员执行 install.ps1 明确报管理员权限错误。
+- P4A OpenWrt 包验证通过：官方 24.10.8/25.12.7 x86_64 SDK 生成 `dist/openwrt/ltmesh-0.4.0-openwrt-24.10-amd64.ipk`（opkg `.ipk`，gzip tar）和 `ltmesh-0.4.0-openwrt-25.12-amd64.apk`（apk-tools ADB，未签名）；`scripts/check-openwrt-package.py` 检查必需文件/无真实 config/identity/token/日志/state/Wintun/64-hex 示例 key、ipk metadata/依赖/conffiles/scripts 和 apk metadata/依赖/scripts，均通过；24.10 还完成 r1→r2 真实 `opkg` 版本升级且 config/identity 不变。
+- P4A OpenWrt VM 验证通过（官方镜像 QEMU/KVM，隔离 user-net + hostfwd）：24.10.8 与 25.12.7 均完成真实安装（opkg/apk）、procd 启停/重启/崩溃 respawn、SSH 隧道管理 API/UI、control/relay 自动 IP/peer、服务 ACL、授权 peer 到 LAN 主机 ICMP/TCP/UDP（`masquerade=true`）、未授权 peer/未发布 CIDR/无默认路由拒绝、`fw4 reload` 保规则、停止/崩溃/卸载后 TUN/fw4/UCI/`ip_forward` 清理；首次启动自动创建 0600 identity/token，重启后 config/identity hash 不变；24.10 直接卸载和 25.12 `apk del` 的自定义 prerm 清理 UCI include 通过；25.12 完成 `apk add --allow-untrusted` 与 r1→r2 真实版本升级（配置/身份保留，升级后按 OpenWrt 升级语义重启服务）；包内无真实身份、配置、token、日志或测试 key。详见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
+- P4A 跨架构：`GOOS=linux GOARCH=arm64` 与 `GOARCH=arm GOARM=7` 的 `ltmeshd -tags openwrt` 静态交叉编译通过；未生成/实测 arm64/armv7 OpenWrt SDK/VM 包（需对应目标 SDK）。
 - Windows 交叉编译、`GOOS=windows go vet ./...` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/gateway/manage/config/mesh/version 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows 非管理员可启动 `ltmeshd --manage` 的管理 API/UI（缺 config 时 core 不启动、start 返回 409），token 文件生成；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
 - 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun/真实 TUN 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping/服务/LAN 路由/网关**；Windows 原生托盘/Windows Service 未实现，本阶段使用管理员 logon Scheduled Task。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。

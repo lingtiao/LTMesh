@@ -1,0 +1,45 @@
+#!/bin/sh
+# Manage the ltmesh fw4 include UCI sections. Only firewall.ltmesh_forward and
+# firewall.ltmesh_srcnat are touched; existing user firewall rules are not.
+set -eu
+ACTION=${1:-ensure}
+STATE=/etc/ltmesh
+FORWARD="$STATE/fw4-forward.nft"
+SRCNAT="$STATE/fw4-srcnat.nft"
+INACTIVE='# Managed by ltmesh; inactive. Runtime rules are installed only while the gateway core is running.'
+
+command -v uci >/dev/null 2>&1 || { echo "ltmesh-fw4-setup: uci is required" >&2; exit 1; }
+
+if [ "$ACTION" = "remove" ]; then
+	uci -q delete firewall.ltmesh_forward >/dev/null 2>&1 || true
+	uci -q delete firewall.ltmesh_srcnat >/dev/null 2>&1 || true
+	uci commit firewall >/dev/null 2>&1 || true
+	exit 0
+fi
+if [ "$ACTION" != "ensure" ]; then
+	echo "ltmesh-fw4-setup: unknown action $ACTION" >&2
+	exit 2
+fi
+
+mkdir -p "$STATE"
+umask 077
+[ -f "$FORWARD" ] || printf '%s\n' "$INACTIVE" >"$FORWARD"
+[ -f "$SRCNAT" ] || printf '%s\n' "$INACTIVE" >"$SRCNAT"
+chmod 0600 "$FORWARD" "$SRCNAT" 2>/dev/null || true
+
+# A fresh UCI section is added at chain-prepend. This inserts the snippets into
+# fw4's real forward and srcnat chains rather than creating an independent base
+# chain that fw4's policy would later drop.
+uci -q delete firewall.ltmesh_forward >/dev/null 2>&1 || true
+uci -q delete firewall.ltmesh_srcnat >/dev/null 2>&1 || true
+uci set firewall.ltmesh_forward=include
+uci set firewall.ltmesh_forward.type='nftables'
+uci set firewall.ltmesh_forward.path="$FORWARD"
+uci set firewall.ltmesh_forward.position='chain-prepend'
+uci set firewall.ltmesh_forward.chain='forward'
+uci set firewall.ltmesh_srcnat=include
+uci set firewall.ltmesh_srcnat.type='nftables'
+uci set firewall.ltmesh_srcnat.path="$SRCNAT"
+uci set firewall.ltmesh_srcnat.position='chain-prepend'
+uci set firewall.ltmesh_srcnat.chain='srcnat'
+uci commit firewall >/dev/null 2>&1

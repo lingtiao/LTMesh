@@ -1,0 +1,90 @@
+#!/bin/sh
+# OpenWrt wrapper for ltmesh. It runs the management/core process in the
+# background, forwards termination, and always removes this instance's fw4
+# includes before exiting. procd respawns this wrapper on crashes.
+set -u
+
+STATE=/etc/ltmesh
+FORWARD="$STATE/fw4-forward.nft"
+SRCNAT="$STATE/fw4-srcnat.nft"
+SETUP=/usr/lib/ltmesh/ltmesh-fw4-setup
+INACTIVE='# Managed by ltmesh; inactive. Runtime rules are installed only while the gateway core is running.'
+FORWARD_STATE="$STATE/ip_forward.original"
+CHILD=
+
+restore_forwarding() {
+	[ -f "$FORWARD_STATE" ] || return 0
+	saved=$(tr -d '[:space:]' <"$FORWARD_STATE" 2>/dev/null || true)
+	case "$saved" in
+	0|1) printf '%s\n' "$saved" >/proc/sys/net/ipv4/ip_forward 2>/dev/null || true ;;
+	esac
+	rm -f "$FORWARD_STATE" 2>/dev/null || true
+}
+
+record_forwarding() {
+	mkdir -p "$STATE"
+	umask 077
+	current=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null | tr -d '[:space:]' || true)
+	case "$current" in
+	0|1) printf '%s\n' "$current" >"$FORWARD_STATE" || return 1; chmod 0600 "$FORWARD_STATE" 2>/dev/null || true ;;
+	esac
+	return 0
+}
+
+inactive_files() {
+	mkdir -p "$STATE"
+	umask 077
+	printf '%s\n' "$INACTIVE" >"$FORWARD" || return 1
+	printf '%s\n' "$INACTIVE" >"$SRCNAT" || return 1
+	chmod 0600 "$FORWARD" "$SRCNAT" 2>/dev/null || true
+	return 0
+}
+
+fw4_reload() {
+	if command -v fw4 >/dev/null 2>&1; then
+		fw4 reload >/dev/null 2>&1 || return 1
+	fi
+	return 0
+}
+
+cleanup() {
+	if [ -n "$CHILD" ]; then
+		kill -TERM "$CHILD" 2>/dev/null || true
+		wait "$CHILD" 2>/dev/null || true
+		CHILD=
+	fi
+	restore_forwarding
+	inactive_files || true
+	[ -x "$SETUP" ] && "$SETUP" remove >/dev/null 2>&1 || true
+	fw4_reload || true
+}
+
+reset_before_start() {
+	# A stale state file means the previous manager/core died without
+	# restoring ip_forward; restore it before recording the new baseline.
+	restore_forwarding
+	inactive_files || return 1
+	[ -x "$SETUP" ] || { echo "ltmesh: missing $SETUP" >&2; return 1; }
+	"$SETUP" remove >/dev/null 2>&1 || return 1
+	fw4_reload || return 1
+	"$SETUP" ensure || return 1
+	record_forwarding || return 1
+	return 0
+}
+
+trap 'cleanup; exit 0' TERM INT
+reset_before_start || { echo "ltmesh: failed to reset fw4 include state" >&2; exit 1; }
+
+/usr/sbin/ltmeshd --manage --manage-auto-restart \
+	--config "$STATE/config.json" \
+	--identity "$STATE/identity.json" \
+	--manage-state-dir "$STATE" \
+	--manage-token-file "$STATE/management.token" \
+	--manage-addr 127.0.0.1:7781 &
+CHILD=$!
+
+wait "$CHILD"
+status=$?
+CHILD=
+cleanup
+exit "$status"

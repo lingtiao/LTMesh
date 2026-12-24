@@ -35,10 +35,15 @@ P3E uses the existing `quic-go`, `golang.org/x/sys`, and Go standard library
 packages plus the Go standard library's `embed`, `net/http`, `crypto/rand`,
 `crypto/subtle`, `encoding/json`, and `os/exec` packages for the loopback
 management API/UI, config backup/rollback, log redaction, and release packaging.
-No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
+P4A does not add Go module dependencies. It uses the existing Go standard
+library packages plus `os/exec` for the OpenWrt fw4/nftables gateway backend;
+the OpenWrt package is built with the official OpenWrt SDK and invokes
+external system tools (`fw4`, `nft`, `uci`, `procd`, `opkg`/`apk`, `ip`),
+which are not bundled. No OpenWrt SDK, firewall, or APK tool source is
+included in the repository. No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
 dependency, or Wintun component is included. Packaging scripts invoke only
 system tools (`go`, `tar`, `zip`, `python3`, `systemd`, PowerShell/icacls on
-Windows), which are not bundled.
+Windows, and the official OpenWrt SDK on the build host), which are not bundled.
 
 ## Wintun (external, optional, not included)
 

@@ -16,6 +16,7 @@ import (
 
 	"ltmesh/internal/config"
 	"ltmesh/internal/control"
+	"ltmesh/internal/gateway"
 	"ltmesh/internal/identity"
 	"ltmesh/internal/manage"
 	"ltmesh/internal/mesh"
@@ -258,25 +259,27 @@ func controlRenewInterval(ttl time.Duration) time.Duration {
 
 func run() (retErr error) {
 	var (
-		identityPath = flag.String("identity", "identity.json", "device identity file (created if missing)")
-		configPath   = flag.String("config", "", "multi-peer JSON configuration file; mutually exclusive with single-peer flags")
-		name         = flag.String("name", hostname(), "node display name")
-		listenAddr   = flag.String("listen", "0.0.0.0:7777", "QUIC listen address for manual server mode")
-		connectAddr  = flag.String("connect", "", "remote QUIC address; non-empty enables manual client mode")
-		peerKeyHex   = flag.String("peer-key", "", "pinned peer Ed25519 public key (64 hex chars)")
-		tunName      = flag.String("tun", "ltmesh0", "TUN interface/adapter name")
-		localIP      = flag.String("local-ip", "", "local virtual IPv4 address, for example 10.200.0.1")
-		peerIP       = flag.String("peer-ip", "", "peer virtual IPv4 address, for example 10.200.0.2")
-		mtu          = flag.Int("mtu", 1200, "TUN MTU")
-		wintunDLL    = flag.String("wintun-dll", "", "Windows only: path to the user-supplied wintun.dll (default: executable directory, then %SystemRoot%\\System32)")
-		printKey     = flag.Bool("print-key", false, "print public key and exit")
-		manageMode   = flag.Bool("manage", false, "run the loopback management API/UI and managed core")
-		manageAddr   = flag.String("manage-addr", "127.0.0.1:7781", "loopback listen address for the management UI/API")
-		manageState  = flag.String("manage-state-dir", "", "management state directory for token/settings (default: config directory)")
-		manageToken  = flag.String("manage-token-file", "", "management bearer-token file (default: <state-dir>/management.token)")
-		manageLog    = flag.String("manage-log-file", "", "optional rotating redacted management log file (Linux default: stderr/journald)")
-		manageNoAuto = flag.Bool("manage-no-auto-start", false, "do not auto-start the managed core when the management server starts")
-		versionFlag  = flag.Bool("version", false, "print version and exit")
+		identityPath  = flag.String("identity", "identity.json", "device identity file (created if missing)")
+		configPath    = flag.String("config", "", "multi-peer JSON configuration file; mutually exclusive with single-peer flags")
+		name          = flag.String("name", hostname(), "node display name")
+		listenAddr    = flag.String("listen", "0.0.0.0:7777", "QUIC listen address for manual server mode")
+		connectAddr   = flag.String("connect", "", "remote QUIC address; non-empty enables manual client mode")
+		peerKeyHex    = flag.String("peer-key", "", "pinned peer Ed25519 public key (64 hex chars)")
+		tunName       = flag.String("tun", "ltmesh0", "TUN interface/adapter name")
+		localIP       = flag.String("local-ip", "", "local virtual IPv4 address, for example 10.200.0.1")
+		peerIP        = flag.String("peer-ip", "", "peer virtual IPv4 address, for example 10.200.0.2")
+		mtu           = flag.Int("mtu", 1200, "TUN MTU")
+		wintunDLL     = flag.String("wintun-dll", "", "Windows only: path to the user-supplied wintun.dll (default: executable directory, then %SystemRoot%\\System32)")
+		printKey      = flag.Bool("print-key", false, "print public key and exit")
+		manageMode    = flag.Bool("manage", false, "run the loopback management API/UI and managed core")
+		manageAddr    = flag.String("manage-addr", "127.0.0.1:7781", "loopback listen address for the management UI/API")
+		manageState   = flag.String("manage-state-dir", "", "management state directory for token/settings (default: config directory)")
+		manageToken   = flag.String("manage-token-file", "", "management bearer-token file (default: <state-dir>/management.token)")
+		manageLog     = flag.String("manage-log-file", "", "optional rotating redacted management log file (Linux default: stderr/journald)")
+		manageNoAuto  = flag.Bool("manage-no-auto-start", false, "do not auto-start the managed core when the management server starts")
+		manageRestart = flag.Bool("manage-auto-restart", false, "retry a failed or unexpectedly exited managed core (service-style)")
+		versionFlag   = flag.Bool("version", false, "print version and exit")
+		checkConfig   = flag.Bool("check-config", false, "validate --config (and static LAN gateway settings) and exit")
 
 		rendezvousAddr = flag.String("rendezvous", "", "rendezvous server UDP address (host:port); enables rendezvous mode")
 		serverKeyHex   = flag.String("server-key", "", "pinned rendezvous server Ed25519 public key (64 hex chars)")
@@ -304,6 +307,22 @@ func run() (retErr error) {
 		fmt.Println(id.PublicKeyHex())
 		return nil
 	}
+	if *checkConfig {
+		if *configPath == "" {
+			return errors.New("--check-config requires --config")
+		}
+		cfg, err := config.Load(*configPath, id.Public)
+		if err != nil {
+			return fmt.Errorf("config invalid: %w", err)
+		}
+		if !cfg.ControlEnabled() {
+			if err := gateway.Validate(cfg); err != nil {
+				return fmt.Errorf("gateway config invalid: %w", err)
+			}
+		}
+		fmt.Println("config OK")
+		return nil
+	}
 
 	setFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -320,7 +339,7 @@ func run() (retErr error) {
 				return fmt.Errorf("--manage cannot be combined with --%s", name)
 			}
 		}
-		return runManage(*configPath, *identityPath, id, *wintunDLL, *manageAddr, *manageState, *manageToken, *manageLog, !*manageNoAuto)
+		return runManage(*configPath, *identityPath, id, *wintunDLL, *manageAddr, *manageState, *manageToken, *manageLog, !*manageNoAuto, *manageRestart)
 	}
 	if *configPath != "" {
 		for _, name := range []string{

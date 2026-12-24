@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,60 @@ func (f *fakeCore) run(ctx context.Context, cfg *config.Config, id *identity.Ide
 }
 
 func (f *fakeCore) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts
+}
+
+func TestManagerAutoRestartRetriesFailedCore(t *testing.T) {
+	id := testIdentity(t)
+	peer := testIdentity(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeConfig(t, cfgPath, testConfig(t, id, peer))
+	fc := &failingCore{}
+	manager, err := NewManager(Options{
+		Identity: id, ConfigPath: cfgPath, StateDir: filepath.Join(dir, "state"),
+		ListenAddr: "127.0.0.1:0", Token: "token", StartCore: fc.run, AutoRestart: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.StartCore(); err == nil {
+		t.Fatal("failing core unexpectedly started")
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for fc.count() < 2 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if fc.count() < 2 {
+		t.Fatalf("auto-restart did not retry failed core: starts=%d", fc.count())
+	}
+	if err := manager.StopCore(); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit stop must stop further retries.
+	time.Sleep(200 * time.Millisecond)
+	afterStop := fc.count()
+	time.Sleep(500 * time.Millisecond)
+	if fc.count() != afterStop {
+		t.Fatalf("auto-restart continued after explicit stop: %d -> %d", afterStop, fc.count())
+	}
+}
+
+type failingCore struct {
+	mu     sync.Mutex
+	starts int
+}
+
+func (f *failingCore) run(context.Context, *config.Config, *identity.Identity, string, func(CoreStatus)) error {
+	f.mu.Lock()
+	f.starts++
+	f.mu.Unlock()
+	return errors.New("intentional core failure")
+}
+
+func (f *failingCore) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.starts

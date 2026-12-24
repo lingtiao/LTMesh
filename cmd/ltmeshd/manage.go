@@ -14,7 +14,7 @@ import (
 	"ltmesh/internal/manage"
 )
 
-func runManage(configPath, identityPath string, id *identity.Identity, wintunDLL, listenAddr, stateDir, tokenFile, logFile string, autoStart bool) error {
+func runManage(configPath, identityPath string, id *identity.Identity, wintunDLL, listenAddr, stateDir, tokenFile, logFile string, autoStart, autoRestart bool) error {
 	secret := hex.EncodeToString(id.Private)
 	ring := manage.NewLogRing(2000, secret)
 	sinks := []io.Writer{os.Stderr, ring}
@@ -31,7 +31,7 @@ func runManage(configPath, identityPath string, id *identity.Identity, wintunDLL
 	manager, err := manage.NewManager(manage.Options{
 		Identity: id, IdentityPath: identityPath, ConfigPath: configPath,
 		StateDir: stateDir, ListenAddr: listenAddr, TokenFile: tokenFile,
-		WintunDLL: wintunDLL, Logs: ring, AutoStart: autoStart,
+		WintunDLL: wintunDLL, Logs: ring, AutoStart: autoStart, AutoRestart: autoRestart,
 		StartCore: func(ctx context.Context, cfg *config.Config, id *identity.Identity, dll string, report func(manage.CoreStatus)) error {
 			return runCoreWithStatus(ctx, cfg, id, dll, report)
 		},

@@ -49,6 +49,9 @@ type Options struct {
 	Logs         *LogRing
 	StartCore    CoreRunner
 	AutoStart    bool
+	// AutoRestart retries a failed or unexpectedly exited core after a short
+	// delay. Explicit stop requests do not trigger a restart.
+	AutoRestart bool
 }
 
 type coreRun struct {
@@ -69,20 +72,23 @@ type Manager struct {
 	logs         *LogRing
 	startCore    CoreRunner
 	autoStart    bool
+	autoRestart  bool
 
-	mu           sync.Mutex
-	cfg          *config.Config
-	configErr    string
-	running      bool
-	core         *coreRun
-	startedAt    time.Time
-	lastAction   string
-	lastActionAt time.Time
-	lastError    string
-	coreStatus   CoreStatus
-	hasStatus    bool
-	wintunDLL    string
-	server       *http.Server
+	mu             sync.Mutex
+	cfg            *config.Config
+	configErr      string
+	running        bool
+	core           *coreRun
+	startedAt      time.Time
+	lastAction     string
+	lastActionAt   time.Time
+	lastError      string
+	coreStatus     CoreStatus
+	hasStatus      bool
+	wintunDLL      string
+	server         *http.Server
+	stopRequested  bool
+	retryScheduled bool
 }
 
 // NewManager validates options, loads settings/token material, and returns a
@@ -136,7 +142,7 @@ func NewManager(opts Options) (*Manager, error) {
 		stateDir: stateDir, listenAddr: listenAddr, tokenFile: tokenFile,
 		settingsPath: filepath.Join(stateDir, "settings.json"),
 		logs:         opts.Logs, startCore: opts.StartCore, autoStart: opts.AutoStart,
-		wintunDLL: opts.WintunDLL,
+		autoRestart: opts.AutoRestart, wintunDLL: opts.WintunDLL,
 	}
 	if m.logs == nil {
 		m.logs = NewLogRing(1000, hex.EncodeToString(opts.Identity.Private))
@@ -280,6 +286,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	if m.autoStart {
 		if err := m.StartCore(); err != nil {
 			log.Printf("management core auto-start failed: %v", err)
+			if m.autoRestart {
+				m.scheduleCoreRetry()
+			}
 		}
 	}
 	log.Printf("management UI listening on http://%s (token file: %s)", ln.Addr().String(), m.tokenFile)
@@ -314,10 +323,21 @@ func (m *Manager) Handler() http.Handler {
 
 // StartCore loads the current config and starts the in-process core.
 func (m *Manager) StartCore() error {
+	return m.startCoreInternal(false)
+}
+
+// startCoreInternal loads the current config and starts the in-process core.
+// When keepStopped is set (the auto-restart path), an explicit stop request
+// made before the core is created wins and cancels the start.
+func (m *Manager) startCoreInternal(keepStopped bool) error {
 	m.mu.Lock()
 	if m.running {
 		m.mu.Unlock()
 		return errors.New("core is already running")
+	}
+	if keepStopped && m.stopRequested {
+		m.mu.Unlock()
+		return errors.New("core start cancelled by stop")
 	}
 	m.mu.Unlock()
 	cfg, err := config.Load(m.configPath, m.identity.Public)
@@ -335,6 +355,9 @@ func (m *Manager) StartCore() error {
 		m.lastAction = "start"
 		m.lastActionAt = time.Now()
 		m.mu.Unlock()
+		if m.autoRestart {
+			m.scheduleCoreRetry()
+		}
 		return werr
 	}
 	m.mu.Lock()
@@ -342,11 +365,18 @@ func (m *Manager) StartCore() error {
 		m.mu.Unlock()
 		return errors.New("core is already running")
 	}
+	if keepStopped && m.stopRequested {
+		m.mu.Unlock()
+		return errors.New("core start cancelled by stop")
+	}
 	run := &coreRun{cancel: nil, done: make(chan struct{})}
 	coreCtx, cancel := context.WithCancel(context.Background())
 	run.cancel = cancel
 	m.core = run
 	m.running = true
+	if !keepStopped {
+		m.stopRequested = false
+	}
 	m.startedAt = time.Now()
 	m.lastError = ""
 	m.lastAction = "start"
@@ -361,6 +391,7 @@ func (m *Manager) StartCore() error {
 		runErr := m.startCore(coreCtx, cfg, m.identity, dll, func(status CoreStatus) {
 			m.updateCoreStatus(status)
 		})
+		retry := false
 		m.mu.Lock()
 		if m.core == run {
 			m.running = false
@@ -369,9 +400,13 @@ func (m *Manager) StartCore() error {
 			if runErr != nil {
 				m.lastError = runErr.Error()
 			}
+			retry = m.autoRestart && !m.stopRequested
 		}
 		m.mu.Unlock()
 		close(run.done)
+		if retry {
+			m.scheduleCoreRetry()
+		}
 	}()
 	select {
 	case <-run.done:
@@ -386,10 +421,41 @@ func (m *Manager) StartCore() error {
 	}
 }
 
+const coreRetryDelay = 3 * time.Second
+
+// scheduleCoreRetry retries an unexpectedly exited or failed core when the
+// manager was configured for service-style auto-restart. Explicit stop
+// requests and manager shutdown set stopRequested and prevent a retry.
+func (m *Manager) scheduleCoreRetry() {
+	m.mu.Lock()
+	if !m.autoRestart || m.stopRequested || m.retryScheduled {
+		m.mu.Unlock()
+		return
+	}
+	m.retryScheduled = true
+	m.mu.Unlock()
+	go func() {
+		timer := time.NewTimer(coreRetryDelay)
+		<-timer.C
+		m.mu.Lock()
+		m.retryScheduled = false
+		shouldStart := m.autoRestart && !m.stopRequested && !m.running && m.core == nil
+		m.mu.Unlock()
+		if !shouldStart {
+			return
+		}
+		if err := m.startCoreInternal(true); err != nil {
+			log.Printf("management core retry failed: %v", err)
+			m.scheduleCoreRetry()
+		}
+	}()
+}
+
 // StopCore cancels and waits for the managed core. TUN, routes, gateway rules
 // and peer links are cleaned by the core before this returns.
 func (m *Manager) StopCore() error {
 	m.mu.Lock()
+	m.stopRequested = true
 	run := m.core
 	if run == nil {
 		m.mu.Unlock()

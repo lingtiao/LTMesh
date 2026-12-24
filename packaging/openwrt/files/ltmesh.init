@@ -1,0 +1,62 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt procd service for ltmesh. The core binary is managed by
+# /usr/lib/ltmesh/ltmesh-run so a crashed instance is cleaned from fw4 before
+# procd respawns it. The management UI is available through a loopback/SSH
+# tunnel; no LuCI page or uhttpd site is installed by this package.
+
+USE_PROCD=1
+START=95
+STOP=10
+
+log_err() {
+	logger -t ltmesh -p daemon.err "$*" 2>/dev/null || true
+	echo "ltmesh: $*" >&2
+}
+
+validate_runtime() {
+	[ -x /usr/sbin/ltmeshd ] || { log_err "missing /usr/sbin/ltmeshd"; return 1; }
+	[ -x /usr/lib/ltmesh/ltmesh-run ] || { log_err "missing /usr/lib/ltmesh/ltmesh-run"; return 1; }
+	[ -x /usr/lib/ltmesh/ltmesh-fw4-setup ] || { log_err "missing /usr/lib/ltmesh/ltmesh-fw4-setup"; return 1; }
+	[ -f /etc/ltmesh/config.json ] || { log_err "missing /etc/ltmesh/config.json; create/import a config before starting ltmesh"; return 1; }
+	[ -c /dev/net/tun ] || { log_err "missing /dev/net/tun (install/load kmod-tun)"; return 1; }
+	for cmd in ip fw4 nft uci; do
+		command -v "$cmd" >/dev/null 2>&1 || { log_err "required dependency '$cmd' is missing"; return 1; }
+	done
+	return 0
+}
+
+ensure_identity() {
+	if [ -f /etc/ltmesh/identity.json ]; then
+		return 0
+	fi
+	umask 077
+	pub=$(/usr/sbin/ltmeshd --identity /etc/ltmesh/identity.json --print-key 2>/dev/null) || {
+		log_err "could not create /etc/ltmesh/identity.json"
+		return 1
+	}
+	chmod 0600 /etc/ltmesh/identity.json
+	logger -t ltmesh -p daemon.notice "created identity /etc/ltmesh/identity.json public_key=$pub" 2>/dev/null || true
+	return 0
+}
+
+start_service() {
+	validate_runtime || return 1
+	ensure_identity || return 1
+	if ! /usr/sbin/ltmeshd --check-config --config /etc/ltmesh/config.json --identity /etc/ltmesh/identity.json >/dev/null 2>&1; then
+		log_err "config validation failed for /etc/ltmesh/config.json (run ltmeshd --check-config manually)"
+		return 1
+	fi
+	# The wrapper clears stale fw4 snippets, removes stale UCI includes and
+	# reloads fw4 before starting the manager/core process.
+	procd_open_instance
+	procd_set_param command /usr/lib/ltmesh/ltmesh-run
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}

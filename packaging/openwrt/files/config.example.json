@@ -1,0 +1,13 @@
+{
+  "name": "my-openwrt-node",
+  "tun": "ltmesh0",
+  "mtu": 1200,
+  "udp_listen": "0.0.0.0:0",
+  "control": "203.0.113.10:7780",
+  "control_key": "<CONTROL_PUBLIC_KEY_64_HEX>",
+  "network": "my-network",
+  "rendezvous": "203.0.113.10:7778",
+  "server_key": "<RENDEZVOUS_PUBLIC_KEY_64_HEX>",
+  "relay": "203.0.113.10:7779",
+  "relay_key": "<RELAY_PUBLIC_KEY_64_HEX>"
+}

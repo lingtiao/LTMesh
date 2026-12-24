@@ -1,6 +1,6 @@
-# ltmesh 部署、管理界面与安装包（P3E）
+# ltmesh 部署、管理界面与安装包（P3E / P4A）
 
-本文覆盖本地管理界面、配置/状态目录、Linux systemd、Windows 登录任务和发布包。核心协议与安全边界见 [`DESIGN.md`](DESIGN.md)、[`PROTOCOL.md`](PROTOCOL.md) 和 [`WINTUN.md`](WINTUN.md)。
+本文覆盖本地管理界面、配置/状态目录、Linux systemd、Windows 登录任务、OpenWrt procd/fw4 和发布包。核心协议与安全边界见 [`DESIGN.md`](DESIGN.md)、[`PROTOCOL.md`](PROTOCOL.md) 和 [`WINTUN.md`](WINTUN.md)。
 
 ## 1. 构建与发布包
 
@@ -176,3 +176,36 @@ ltmeshd.exe --manage --config "$env:ProgramData\ltmesh\config.json" --identity "
 - 发布脚本生成 tar.gz/zip 并检查包内容；安装/卸载脚本可在 `--prefix`/临时目录以及可用的 root/systemd 环境验证。
 - Windows 实机 TUN 验证需要管理员权限和用户提供的 `wintun.dll`；当前开发会话为普通权限且无 DLL，无法执行真实 Windows↔Linux TUN/LAN 联调。Windows 原生 Service/托盘、远程管理、账号/云托管、自动升级、移动端、动态热更新和断线重连不在 P3E。
 - Windows 作为 LAN 网关的 IPv4 forwarding/NAT 仍明确未实现；Linux systemd unit 默认 root，实际以 `CAP_NET_ADMIN` 最小权限运行需要管理员按环境配置 `/dev/net/tun`、sysctl 和 iptables 权限；管理 API 只监听 loopback。
+
+## 8. OpenWrt 24.10 / 25.12（P4A）
+
+OpenWrt 使用 procd 和 fw4/nftables，不使用 systemd/iptables。完整说明（路径、SSH 隧道、fw4 规则、升级/卸载、真实 VM 验证和限制）见 [`OPENWRT.md`](OPENWRT.md)。要点：
+
+```sh
+# 由官方 SDK 构建
+sh scripts/build-openwrt.sh --sdk /path/to/sdk-24.10 --version 24.10 --goarch amd64 --arch x86_64 --out dist/openwrt
+sh scripts/build-openwrt.sh --sdk /path/to/sdk-25.12 --version 25.12 --goarch amd64 --arch x86_64 --out dist/openwrt
+
+# 24.10 安装
+opkg update
+opkg install /tmp/ltmesh-0.4.0-r1_x86_64.ipk
+
+# 25.12 安装（apk 未签名）
+apk update
+apk add --allow-untrusted /tmp/ltmesh-0.4.0-r1.apk
+
+# 创建 /etc/ltmesh/config.json 后
+/etc/init.d/ltmesh start
+/etc/init.d/ltmesh status
+logread -f | grep ltmesh
+
+# 管理 UI 经 SSH 隧道
+ssh -N -L 17781:127.0.0.1:7781 root@router
+# 浏览器打开 http://127.0.0.1:17781/，token 在 /etc/ltmesh/management.token
+```
+
+- `/etc/ltmesh` 为用户配置/身份/token 持久区；包不包含真实 config/identity/token/日志/状态。首次启动自动创建 0600 identity/token，已有文件不覆盖；`/var` 临时文件不承载身份/配置。日志走 procd/logd。
+- `/etc/init.d/ltmesh` 是 procd 服务（`USE_PROCD=1`）；wrapper 启动/停止/崩溃时清理 fw4 include、UCI `firewall.ltmesh_*` 两节、TUN 和 `ip_forward`。manager 在 core 因启动竞态失败时自动重试；显式 stop 不重试。管理 API 仅 loopback，不安装 LuCI/uhttpd 页面。
+- OpenWrt 网关由 OpenWrt build tag 的 nftables 后端实现，经 fw4 UCI include 插入真实 `forward`/`srcnat` 链头；只匹配授权 peer、显式 LAN CIDR、`lan_interface` 和本进程 TUN，不处理 WAN/默认路由，不修改用户规则。桌面 Linux 继续使用 iptables 后端。
+- 升级/卸载由 opkg/apk 管理；用户 config/identity/token 不与包文件重名，升级/卸载保留；包移除 hook 和服务 wrapper 负责清理 UCI include/fw4/TUN/`ip_forward`。25.12 包未签名，必须 `--allow-untrusted` 或由管理员签名/建立信任。
+- 24.10/25.12 x86_64 已在真实 OpenWrt VM 验证（安装/升级重装/卸载、procd、fw4 reload、真 LAN 转发/ACL/NAT、重启/崩溃清理和管理 API）。arm64/armv7 只做 Go 交叉编译验证，未生成/实测该架构 SDK/VM 包；不提供 OpenWrt 服务端包或 LuCI 页面。
