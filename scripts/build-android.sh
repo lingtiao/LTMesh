@@ -15,7 +15,14 @@ APK_OUT=${APK_OUT:-$ROOT/dist/android}
 info() { printf 'build-android: %s\n' "$*"; }
 die() { printf 'build-android: error: %s\n' "$*" >&2; exit 1; }
 
+if [ -n "${BUILD_LOG:-}" ]; then
+	mkdir -p "$(dirname -- "$BUILD_LOG")"
+	exec >"$BUILD_LOG" 2>&1
+fi
+
 command -v go >/dev/null 2>&1 || die "go is required"
+grep -q '^tool golang.org/x/mobile/cmd/gobind$' "$ROOT/go.mod" || \
+	die "go.mod must contain: tool golang.org/x/mobile/cmd/gobind (run go get -tool golang.org/x/mobile/cmd/gobind@<version>)"
 command -v java >/dev/null 2>&1 || die "JDK 17+ is required (java not found)"
 command -v gomobile >/dev/null 2>&1 || die "gomobile is required; install with: go install golang.org/x/mobile/cmd/gomobile@latest"
 [ -n "$SDK" ] || die "ANDROID_HOME or ANDROID_SDK_ROOT must point to an Android SDK"
@@ -53,7 +60,7 @@ info "building debug APK"
 (
 	cd "$ANDROID_DIR"
 	ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ANDROID_NDK_HOME="$NDK" \
-		"$GRADLE" --no-daemon assembleDebug
+		"$GRADLE" --no-daemon clean assembleDebug
 )
 APK="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
 [ -s "$APK" ] || die "Gradle produced no debug APK"
@@ -61,6 +68,6 @@ mkdir -p "$APK_OUT"
 OUT="$APK_OUT/ltmesh-$VERSION-android-debug.apk"
 cp "$APK" "$OUT"
 if command -v sha256sum >/dev/null 2>&1; then
-	sha256sum "$OUT" | awk '{print $1}' >"$OUT.sha256"
+	(cd "$APK_OUT" && sha256sum "$(basename "$OUT")") >"$OUT.sha256"
 fi
 info "built $OUT (debug-signed; not for production distribution)"

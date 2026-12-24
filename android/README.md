@@ -24,20 +24,26 @@ fd to Go. It does not run `ltmeshd` as a process and does not use
 
 ## Build (requires Android tooling)
 
-This repository environment has no Java/Android SDK/NDK/Gradle/gomobile, so no
-APK is included and no APK was fabricated. On a machine with the toolchain:
+P4B.1 was built and verified on an isolated Linux host with OpenJDK 17.0.21.1,
+Android SDK cmdline-tools 12.0/platform 35/build-tools 35.0.0, NDK
+27.0.12077973, Gradle 8.9, gomobile/gobind
+`v0.0.0-20261210021432-8278c22f72ca`, and emulator 37.3.10. On a machine with
+the toolchain:
 
 ```sh
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
-export ANDROID_NDK_HOME=/path/to/android-ndk
-go install golang.org/x/mobile/cmd/gomobile@latest
-export PATH="$PATH:$(go env GOPATH)/bin"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+gomobile init
 # Gradle 8.9+ is required if android/gradlew is absent.
-sh scripts/build-android.sh
+sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
+# or: BUILD_LOG=/tmp/ltmesh-android-build.log sh scripts/build-android.sh
 ```
 
-The script first runs:
+`go.mod` contains `tool golang.org/x/mobile/cmd/gobind`; this dependency is
+required by current gomobile. The script first runs:
 
 ```sh
 gomobile bind -target=android -androidapi 24 \
@@ -47,7 +53,10 @@ gomobile bind -target=android -androidapi 24 \
 
 and then Gradle `assembleDebug`. The output is
 `dist/android/ltmesh-0.4.0-android-debug.apk` (debug-signed, not a production
-release). `compileSdk`/`targetSdk` are 35, `minSdk` is 24. The manifest declares
+release; not committed). P4B.1 produced a 27,947,478-byte AAR and a
+36,065,752-byte APK with SHA-256
+`80ecd46685ad159f54f2bbff9f5b2f9b0459c5778ec293ca63948b64645532fd`.
+`compileSdk`/`targetSdk` are 35, `minSdk` is 24. The manifest declares
 `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and
 `POST_NOTIFICATIONS`; the service is declared with
 `foregroundServiceType="specialUse"` and
@@ -103,17 +112,25 @@ rather than hand-editing generated classes.
   VPN permission and may leave the foreground service without a visible
   notification.
 
-## Known limits / untested environment
+## Verification results and remaining limits
 
-- No Java, Android SDK, NDK, `adb`, Gradle, or gomobile is installed in this
-  workspace. The APK has therefore not been built, installed, or tested on an
-  emulator/device here. Go-side Android-tag compilation and unit tests are
-  covered with `-tags androidtest` on Linux.
+- P4B.1 built the AAR and debug APK on the isolated Linux host and verified on
+  an Android 14 (API 34) x86_64 emulator: identity/public key, config load/save
+  and invalid-config rejection, notification permission grant, VPN permission
+  denial (no service/TUN) and acceptance, specialUse foreground notification,
+  notification Stop, UI Disconnect, process force-stop, display rotation, and
+  `onRevoke` via a temporary second VPN app. `onRevoke` cleared TUN/service/
+  notification and recorded `VPN permission revoked`.
+- Forced-relay integration with a Linux peer (`10.200.0.11`) passed: control
+  lease/member sync, bidirectional ICMP, and Android access to an authorized
+  TCP service. The app showed `peer host-peer ... connected path=relay`.
+- Not verified: Android 15 (API 35) emulator was unstable with the 1.9 GiB host
+  (system services/UI), so API 34 was the acceptance run; no real device/OEM
+  test; no Android direct path (relay only), network switch, occupied-VPN
+  `establish()` failure, instrumentation tests, or client access to a Linux LAN
+  gateway. The APK is debug-signed and not a production release.
 - Android is not a LAN gateway (no forwarding/NAT); gateway fields are rejected.
   Android can be a client for a Linux/OpenWrt/desktop gateway and install its
   authorized LAN prefix routes via `VpnService.Builder`.
 - No service-owner publishing UI, no fine-grained traffic UI, no auto-update,
   no cloud/account, no auto-reconnect; normal DNS is not proxied.
-- A real emulator/device run still needs to verify `VpnService` behavior across
-  Android versions/OEMs, VPN permission denial, `onRevoke`, notification
-  permission, and direct/relay connectivity through a Go Android build.

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -117,7 +118,6 @@ func newNodeWithAndroidDevice(ctx context.Context, cfg *config.Config, id *ident
 		tunWriteCh: make(chan []byte, tunWriteQueueSize),
 		ctx:        nodeCtx, cancel: cancel, fatal: make(chan error, 1),
 	}
-	peerIPs := make([]string, 0, len(cfg.Peers))
 	peerKeys := make([]ed25519.PublicKey, 0, len(cfg.Peers))
 	for i := range cfg.Peers {
 		peerCfg := cfg.Peers[i]
@@ -147,7 +147,6 @@ func newNodeWithAndroidDevice(ctx context.Context, cfg *config.Config, id *ident
 		}
 		node.peers = append(node.peers, peer)
 		node.peerByKey[peer.keyHex] = peer
-		peerIPs = append(peerIPs, peerCfg.VirtualIP)
 		peerKeys = append(peerKeys, key)
 	}
 	node.routes = newRoutingTable(local4, node.peers)
@@ -201,11 +200,10 @@ func newNodeWithAndroidDevice(ctx context.Context, cfg *config.Config, id *ident
 		if needRendezvous {
 			rv, err := connectRendezvous(node, cfg)
 			if err != nil {
-				// Match desktop behavior: rendezvous is optional; direct and
-				// relay attempts continue and report their own errors.
-				_ = rv
+				log.Printf("rendezvous unavailable: %v", err)
 			} else {
 				node.rv = rv
+				log.Printf("rendezvous registered node=%s", id.PublicKeyHex())
 			}
 		}
 		needRelay := cfg.RelayEnabled()
@@ -221,13 +219,13 @@ func newNodeWithAndroidDevice(ctx context.Context, cfg *config.Config, id *ident
 			} else {
 				rc, err := connectRelay(node, cfg, relayKeys)
 				if err != nil {
-					_ = rc
+					log.Printf("relay unavailable: %v", err)
 				} else {
 					node.rc = rc
+					log.Printf("relay registered node=%s server=%s peers=%d", id.PublicKeyHex(), rc.RemoteAddr(), len(relayKeys))
 				}
 			}
 		}
-		_ = peerIPs
 	}
 	return node, nil
 }

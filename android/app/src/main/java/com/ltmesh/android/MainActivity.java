@@ -24,6 +24,9 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 import com.ltmesh.android.androidbridge.Engine;
 
 /** Minimal configuration/status UI. Connection is owned by LtmeshVpnService. */
@@ -32,6 +35,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_NOTIFICATION = 1002;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService initExecutor = Executors.newSingleThreadExecutor();
     private Engine engine;
     private EditText nameField;
     private EditText controlField;
@@ -54,18 +58,28 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildUi();
-        try {
-            engine = CoreHolder.get(this);
-            String config = engine.loadConfig();
-            if (config != null && !config.trim().isEmpty()) {
-                populate(new JSONObject(config));
-            } else {
-                nameField.setText(defaultName());
+        publicKeyView.setText("Initializing identity...");
+        nameField.setText(defaultName());
+        initExecutor.execute(() -> {
+            try {
+                Engine loaded = CoreHolder.get(getApplicationContext());
+                String config = loaded.loadConfig();
+                String publicKey = loaded.exportPublicKey();
+                runOnUiThread(() -> {
+                    engine = loaded;
+                    try {
+                        if (config != null && !config.trim().isEmpty()) {
+                            populate(new JSONObject(config));
+                        }
+                    } catch (Exception e) {
+                        showError("Config load failed: " + message(e));
+                    }
+                    publicKeyView.setText(publicKey);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> showError("Core initialization failed: " + message(e)));
             }
-            publicKeyView.setText(engine.exportPublicKey());
-        } catch (Exception e) {
-            showError("Core initialization failed: " + message(e));
-        }
+        });
     }
 
     private void buildUi() {
@@ -98,7 +112,7 @@ public class MainActivity extends Activity {
         advancedField.setTypeface(android.graphics.Typeface.MONOSPACE);
 
         LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setOrientation(LinearLayout.VERTICAL);
         Button save = new Button(this);
         save.setText("Save");
         save.setOnClickListener(v -> saveConfig());
@@ -331,6 +345,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         polling = false;
         handler.removeCallbacks(poll);
+        initExecutor.shutdownNow();
         // Intentionally do NOT stop the VPN here: the Service owns the core and
         // the connection survives rotation / leaving this Activity.
         super.onDestroy();
@@ -348,10 +363,11 @@ public class MainActivity extends Activity {
     };
 
     private void refreshStatus() {
+        if (engine == null) {
+            statusView.setText("Initializing identity and core...");
+            return;
+        }
         try {
-            if (engine == null) {
-                engine = CoreHolder.get(this);
-            }
             JSONObject status = new JSONObject(engine.statusJSON());
             StringBuilder sb = new StringBuilder();
             sb.append("phase: ").append(LtmeshStatus.phase).append('\n');

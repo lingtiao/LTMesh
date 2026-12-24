@@ -2,7 +2,7 @@
 
 `ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，目标平台为 Windows、Linux、OpenWrt 和 Android。
 
-当前仓库处于 **P4B 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由、P3E 的本地管理/交付和 P4A 的 OpenWrt 24.10/25.12 网关与打包之上，增加 Android 客户端：Java/Gradle App、`VpnService` 前台服务、`VpnService.Builder.establish()` 的 TUN fd 适配，以及进程内的 Go 核心桥接（`mobile/androidbridge`）；Go 核心复用现有 identity/control/rendezvous/relay/p2p/tunnel/mesh/config/ACL，Android 只作客户端，不实现 LAN 网关。当前环境没有 Java/Android SDK/NDK/Gradle，因此未构建 APK；Go 侧 Android 适配和桥接可在 Linux 上用 `androidtest` tag 编译/测试，Go 的 Android 目标纯 Go 构建检查通过。桌面/服务器 Linux 继续使用 systemd + iptables 网关，OpenWrt 继续使用 procd + fw4/nftables，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、iOS、macOS、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P4B.1 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由、P3E 的本地管理/交付和 P4A 的 OpenWrt 24.10/25.12 网关与打包之上，完成 Android 客户端：Java/Gradle App、`VpnService` 前台服务、`VpnService.Builder.establish()` 的 TUN fd 适配，以及进程内的 Go 核心桥接（`mobile/androidbridge`）；Go 核心复用现有 identity/control/rendezvous/relay/p2p/tunnel/mesh/config/ACL，Android 只作客户端，不实现 LAN 网关。P4B.1 已在隔离 Linux 构建主机安装 Java 17、Android SDK platform 35/build-tools 35.0.0/NDK 27、Gradle 8.9 和 gomobile，实际生成 AAR 与 debug APK，并在 Android 14（API 34）x86_64 模拟器验证 VPN 授权/拒绝、`onRevoke`、前台通知及 Stop、UI Disconnect、身份/配置、旋转/进程强停清理，以及经 relay 与 Linux 对端的 ICMP/TCP 服务访问。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据；真实设备/OEM、Android 直连、网络切换和客户端 LAN 网关访问尚未验证，APK 为 debug 签名，不可作为生产发布。桌面/服务器 Linux 继续使用 systemd + iptables 网关，OpenWrt 继续使用 procd + fw4/nftables，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、iOS、macOS、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -15,7 +15,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 如果未来要随产品一起分发 `wintun.dll`，必须由项目方先完成相关许可证评估或另行取得授权；本轮不做该判断，也不擅自更改本项目许可证。
 - 完整事实记录和放置方式见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
-## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A + P4B）
+## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A + P4B + P4B.1）
 
 - Ed25519 设备身份（公钥即节点身份）与 `--print-key`
 - 自签 Ed25519 证书，TLS 1.3 双向认证，公钥固定校验
@@ -42,7 +42,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - Linux 网关转发/NAT：按授权 peer、目标 LAN CIDR 和 `lan_interface` 安装有界 FORWARD/NAT 规则，按需启用 `ip_forward`，退出回滚/清理且不修改 WAN 默认路由；Windows 仅支持客户端 LAN 路由，网关功能明确未实现
 - P3E 管理界面与交付：`--manage` 本地管理 API/内嵌 Web UI（loopback + bearer token + CSRF/同源 + CSP）、安全配置保存/校验/备份/回滚、脱敏有界日志、核心启动/停止/重启、服务/路由/peer 状态；Linux systemd/tar.gz 安装脚本、Windows 管理员安装/卸载/开机任务；可重复发布构建与包内容检查
 - P4A OpenWrt 网关与打包：24.10 opkg `.ipk`、25.12 apk-tools `.apk`（未签名，官方 SDK 打包）；procd 服务、`/etc/ltmesh` 持久配置/身份/token、loopback 管理经 SSH 隧道；fw4 原生 UCI include 的 nftables forward/srcnat 网关后端（授权 peer → 显式 LAN CIDR、按需 NAT、peer 来源兜底 DROP、`ip_forward` 保存/恢复、fw4 reload 保留规则、崩溃/停止/卸载清理）；桌面 Linux 仍为 iptables 网关
-- P4B Android 客户端：`VpnService` 前台服务与通知、`VpnService.Builder.establish()` fd 适配、app 私有目录身份/配置（0600、禁止备份/外存）、Go 进程内核心桥接 `mobile/androidbridge`（control 获取/续租、`PrepareVPN` 路由/MTU、`StartWithFD`/Stop、状态/脱敏日志、公钥导出）、基本配置/状态界面；Android 只作客户端，不运行 `ltmeshd` 外部进程、不用 `/dev/net/tun` 或 `ip`、不接管 DNS/默认路由；APK 构建因当前环境缺少 Java/Android SDK/NDK/Gradle 而未执行
+- P4B Android 客户端：`VpnService` 前台服务与通知、`VpnService.Builder.establish()` fd 适配、app 私有目录身份/配置（0600、禁止备份/外存）、Go 进程内核心桥接 `mobile/androidbridge`（control 获取/续租、`PrepareVPN` 路由/MTU、`StartWithFD`/Stop、状态/脱敏日志、公钥导出）、基本配置/状态界面；Android 只作客户端，不运行 `ltmeshd` 外部进程、不用 `/dev/net/tun` 或 `ip`、不接管 DNS/默认路由。P4B.1 完成真实工具链构建：生成 `androidbridge.aar` 与 debug APK；APK 含 `armeabi-v7a/arm64-v8a/x86/x86_64`，已在 Android 14 模拟器验证 VPN 授权/拒绝、`onRevoke`、前台通知 Stop、UI Disconnect、relay ↔ Linux 对端 ICMP/TCP 服务访问
 
 当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS/iPhone、macOS；Android 不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
 
@@ -53,7 +53,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 | Windows | 是（Wintun 客户端） | 否 | 管理员安装脚本 + logon task，zip | 单元测试/交叉编译通过；真实管理员 TUN 受环境限制 |
 | Linux（systemd） | 是 | 是（iptables） | systemd unit、tar.gz、iptables 网关 | netns/单元/race 回归通过 |
 | OpenWrt 24.10 / 25.12 | 是 | 是（fw4/nftables） | 官方 SDK `.ipk` / 未签名 `.apk`、procd | 24.10.8/25.12.7 x86_64 真 VM 通过 |
-| Android | 是（VpnService） | 否 | Java/Gradle App + gomobile AAR 桥接 | Go Android-tag 测试通过；APK/设备测试因无 Android 工具链未执行 |
+| Android | 是（VpnService） | 否 | Java/Gradle App + gomobile AAR 桥接；debug APK 已构建 | Go Android-tag 测试、真实 AAR/APK、Android 14 x86_64 模拟器 VPN 授权/拒绝、onRevoke、通知 Stop、UI Disconnect、旋转/强停及 relay ↔ Linux 服务访问通过；Android 15 模拟器不稳定，真实设备/直连/网络切换/LAN 未验证 |
 | iOS / iPhone | 后续（P4C） | 未定 | 需要 macOS/Xcode/NetworkExtension 工具链 | 本阶段未实现 |
 | macOS 桌面 | 不支持 | 不适用 | 不新增 macOS 支持 | 本阶段不实现 |
 
@@ -90,20 +90,24 @@ sh scripts/build-openwrt.sh --sdk /path/to/openwrt-sdk-25.12.7 --version 25.12 -
 
 OpenWrt 的安装、procd、SSH 隧道、fw4 规则、升级/卸载和真实验证记录见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
 
-Android 客户端需要 Java 17、Android SDK platform 35、NDK、Gradle 8.9+ 和 gomobile（均为开发构建工具，不是运行时依赖）：
+Android 客户端需要 Java 17、Android SDK platform 35/build-tools、NDK、Gradle 8.9+、Go 1.27 和 gomobile（均为开发构建工具，不是运行时依赖）。P4B.1 实际使用 OpenJDK 17.0.21.1、Android cmdline-tools 12.0、platform 35、build-tools 35.0.0（Gradle 另自动安装 34.0.0）、NDK 27.0.12077973、Gradle 8.9、gomobile/gobind `v0.0.0-20261210021432-8278c22f72ca` 和 emulator 37.3.10。`go.mod` 用 `tool golang.org/x/mobile/cmd/gobind` 固定 gobind；升级 gomobile 后须重新生成 AAR 并校对生成 API：
 
 ```sh
-# 生成 AAR（app/libs/androidbridge.aar，不提交）
-gomobile bind -target=android -androidapi 24 -javapkg=com.ltmesh.android \
-  -o android/app/libs/androidbridge.aar ./mobile/androidbridge
-# 或使用完整构建脚本（缺少 Android 工具链时会明确失败，不伪造 APK）
-sh scripts/build-android.sh
+export JAVA_HOME=/path/to/jdk17
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+gomobile init
+sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
+# or: BUILD_LOG=/tmp/ltmesh-android-build.log sh scripts/build-android.sh
 ```
 
-Android 的 VpnService、配置/状态界面、架构、权限、生命周期和限制见 [`docs/ANDROID.md`](docs/ANDROID.md)。Go 侧 Android 适配可用 Linux 主机测试：
+脚本先 `clean` 再 `assembleDebug`，生成 `android/app/libs/androidbridge.aar`（不提交）与 `dist/android/ltmesh-0.4.0-android-debug.apk`（debug 签名，仅调试；不提交）。构建日志、产物和 SHA-256 见 [`docs/ANDROID.md`](docs/ANDROID.md)。Android 的 VpnService、配置/状态界面、架构、权限、生命周期和限制见 [`docs/ANDROID.md`](docs/ANDROID.md)。Go 侧 Android 适配可用 Linux 主机测试：
 
 ```sh
 go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge
+go test -race -tags androidtest ./mobile/androidbridge
 ```
 
 ## Windows 依赖：wintun.dll（用户自备）
@@ -614,8 +618,10 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - P4A OpenWrt 包验证通过：官方 24.10.8/25.12.7 x86_64 SDK 生成 `dist/openwrt/ltmesh-0.4.0-openwrt-24.10-amd64.ipk`（opkg `.ipk`，gzip tar）和 `ltmesh-0.4.0-openwrt-25.12-amd64.apk`（apk-tools ADB，未签名）；`scripts/check-openwrt-package.py` 检查必需文件/无真实 config/identity/token/日志/state/Wintun/64-hex 示例 key、ipk metadata/依赖/conffiles/scripts 和 apk metadata/依赖/scripts，均通过；24.10 还完成 r1→r2 真实 `opkg` 版本升级且 config/identity 不变。
 - P4A OpenWrt VM 验证通过（官方镜像 QEMU/KVM，隔离 user-net + hostfwd）：24.10.8 与 25.12.7 均完成真实安装（opkg/apk）、procd 启停/重启/崩溃 respawn、SSH 隧道管理 API/UI、control/relay 自动 IP/peer、服务 ACL、授权 peer 到 LAN 主机 ICMP/TCP/UDP（`masquerade=true`）、未授权 peer/未发布 CIDR/无默认路由拒绝、`fw4 reload` 保规则、停止/崩溃/卸载后 TUN/fw4/UCI/`ip_forward` 清理；首次启动自动创建 0600 identity/token，重启后 config/identity hash 不变；24.10 直接卸载和 25.12 `apk del` 的自定义 prerm 清理 UCI include 通过；25.12 完成 `apk add --allow-untrusted` 与 r1→r2 真实版本升级（配置/身份保留，升级后按 OpenWrt 升级语义重启服务）；包内无真实身份、配置、token、日志或测试 key。详见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
 - P4A 跨架构：`GOOS=linux GOARCH=arm64` 与 `GOARCH=arm GOARM=7` 的 `ltmeshd -tags openwrt` 静态交叉编译通过；未生成/实测 arm64/armv7 OpenWrt SDK/VM 包（需对应目标 SDK）。
-- P4B Go/Android 适配：`go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge` 通过；覆盖 fd 读写/非阻塞/Close、`VpnService` Builder 地址/MTU/路由校验（拒绝 `0.0.0.0/0`）、control lease/成员获取与保持连接、Start/Stop 清理、control 获取失败错误、配置原子保存/0600、日志/状态不含私钥；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。`go vet ./...`/`go test -count=1 ./...` 与 P0–P4A 回归保持通过。
-- P4B APK/设备验证阻塞：当前环境没有 Java/JDK、Android SDK、NDK、Gradle、adb、gomobile；`scripts/build-android.sh` 已实现但未运行成功，没有生成 APK；Android `VpnService` 权限/`establish()`/`onRevoke`/前台通知/真机或模拟器网络集成测试尚未执行，不能宣称 APK 已构建。
+- P4B Go/Android 适配：`go test ./...`、`go vet ./...`、`go test -tags androidtest ./mobile/androidbridge` 和 race（mesh/gateway/androidbridge）通过；覆盖 fd 读写/非阻塞/Close、`VpnService` Builder 地址/MTU/路由校验（拒绝 `0.0.0.0/0`）、control lease/成员获取与保持连接、Start/Stop 清理、control 获取失败错误、配置原子保存/0600、日志/状态不含私钥；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。`go vet ./...`/`go test -count=1 ./...` 与 P0–P4A 回归保持通过。
+- P4B.1 Android 工具链/APK 验证通过：隔离 Linux 构建主机（Ubuntu 22.04，Go 1.27.0、OpenJDK 17.0.21.1、cmdline-tools 12.0、platform 35、build-tools 35.0.0/34.0.0、NDK 27.0.12077973、Gradle 8.9、gomobile `v0.0.0-20261210021432-8278c22f72ca`、emulator 37.3.10）实际运行 `scripts/build-android.sh`；生成 27,947,478 字节 AAR（4 ABI `libgojni.so`）和 `ltmesh-0.4.0-android-debug.apk`，APK SHA-256 `80ecd46685ad159f54f2bbff9f5b2f9b0459c5778ec293ca63948b64645532fd`。APK 校验：compile/targetSdk 35、minSdk 24、package `com.ltmesh.android`、ABI `armeabi-v7a/arm64-v8a/x86/x86_64`、Android Debug v2 签名、无真实 identity/config/token/log/Wintun/密钥文件；Manifest 含 `BIND_VPN_SERVICE`、`exported=false`、`foregroundServiceType` specialUse 与 FGS subtype。
+- P4B.1 Android 14（API 34）x86_64 模拟器验证通过：Go 桥接生成身份且仅显示 64-hex 公钥；配置加载/保存/非法配置拒绝；通知权限授权流程；`VpnService.prepare` 弹窗、拒绝后无 service/TUN；允许后建立 `tun0`（10.200.0.10/32、MTU 1200）、前台 specialUse 通知（Connected + Stop）；通知 Stop、UI Disconnect、进程强停、屏幕旋转后状态检查以及 `onRevoke`（通过第二个测试 VPN 触发）均清理 TUN/service/通知，状态记录 `VPN permission revoked`，无自动重连。经 control 取得租约并强制 relay 连接 Linux 对端 10.200.0.11：双向 ICMP、Android 经授权 TCP 9090 服务访问通过，应用状态显示 `peer host-peer ... connected path=relay`，relay 日志出现会话建立/关闭。验证用临时工具、身份、配置、控制/relay/peer 进程和模拟器均未写入仓库。
+- P4B.1 未完成/边界：Android 15（API 35）模拟器在 1.9 GiB 宿主机上系统服务/UI 不稳定，未作为通过依据；未在真实 Android 设备/OEM、Android 直连（模拟器 NAT 仅验证 relay）、网络切换、`establish()` 被其他 VPN 占用、客户端 LAN 网关访问上验证；没有 Android instrumentation 测试；APK 为 debug 签名，不能用于生产分发。P4C iPhone 仍未开始，等待 Android 实机验收后再进入。
 - Windows 交叉编译、`GOOS=windows go vet ./...` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/gateway/manage/config/mesh/version 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows 非管理员可启动 `ltmeshd --manage` 的管理 API/UI（缺 config 时 core 不启动、start 返回 409），token 文件生成；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
 - 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun/真实 TUN 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping/服务/LAN 路由/网关**；Windows 原生托盘/Windows Service 未实现，本阶段使用管理员 logon Scheduled Task。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。

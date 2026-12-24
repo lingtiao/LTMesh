@@ -1,4 +1,4 @@
-# ltmesh Android 客户端（P4B）
+# ltmesh Android 客户端（P4B / P4B.1）
 
 Android 客户端在 App 进程内运行现有 Go 核心，通过 `android.net.VpnService` 获取 TUN fd，再把 fd 交给 Go。它不启动 `ltmeshd` 外部进程，不使用 `/dev/net/tun`、不执行 `ip` 命令、不要求 root；协议、控制面、rendezvous、relay、E2E、mesh/ACL 逻辑全部复用现有 Go 包。
 
@@ -100,35 +100,61 @@ gomobile 生成 Java 包 `com.ltmesh.android.androidbridge`，Go 包 `androidbri
 - `Builder.establish()` null、权限拒绝、配置缺失/非法、control 获取失败、核心错误均显示 error 状态并清理，不会残留 TUN/service。
 - 保存配置不会热重载运行中的核心；需要先 Disconnect/Stop 再 Connect 应用新配置。
 
-## 6. 构建与测试
+## 6. 构建与验证（P4B.1 实际结果）
 
-### 当前环境结果
+### 6.1 工具链与产物
 
-- Go 侧 Android 模拟构建（Linux 主机）：`go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge` 通过，覆盖：
-  - fd 读写、非阻塞、Close 后读错误（socketpair 模拟 VpnService fd）；
-  - `VpnService.Builder` 参数校验、peer `/32`/LAN 路由、拒绝 `0.0.0.0/0`、无默认路由；
-  - control 获取 lease/members、保持 control 连接并由 `StartWithFD` 建立续租循环、Start/Stop 清理；
-  - control 获取失败错误；身份/配置原子保存/0600；日志/状态不含私钥。
-- 实际 Android 目标编译：`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过（纯 Go 目标检查；真实 gomobile AAR 仍需 NDK）。
-- **APK 未构建**：当前 Windows/Linux 环境没有 Java/JDK、Android SDK、NDK、Gradle、adb、gomobile。没有伪造 APK；`scripts/build-android.sh` 在这些工具缺失时会明确失败。Android 单元/仪器测试、`VpnService.prepare`/`establish()`/onRevoke、前台服务通知、真机/模拟器网络集成均未执行，需在具备 Android 工具链的环境完成。
+隔离构建主机为 Ubuntu 22.04.5、root、2 CPU、1.9 GiB RAM + 4 GiB swap、`/dev/kvm`。实际工具链：
 
-### 有工具链时构建
+- Go 1.27.0：`/usr/local/go`
+- OpenJDK 17.0.21.1：`/usr/lib/jvm/java-17-openjdk-amd64`
+- Android SDK：`/opt/ltmesh-p4b1/android-sdk`；cmdline-tools 12.0、platform `android-35`、build-tools `35.0.0`（Gradle 另自动安装 `34.0.0`）、NDK `27.0.12077973`、platform-tools、emulator `37.3.10`
+- Gradle 8.9：`/opt/ltmesh-p4b1/gradle/gradle-8.9/bin/gradle`
+- gomobile/gobind：`/opt/ltmesh-p4b1/gopath/bin/`，`v0.0.0-20261210021432-8278c22f72ca`
+- 实际 AAR：构建主机路径 `/opt/ltmesh-p4b1/repo/android/app/libs/androidbridge.aar`（测试后清理），本地交付副本 `dist/android/ltmesh-0.4.0-androidbridge.aar`，27,947,478 字节，含 `armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64` 四个 `libgojni.so`
+- 实际 APK：`dist/android/ltmesh-0.4.0-android-debug.apk`，36,065,752 字节，SHA-256 `80ecd46685ad159f54f2bbff9f5b2f9b0459c5778ec293ca63948b64645532fd`（debug 签名）
+- 构建日志（构建主机临时文件，不提交）；成功日志记录 `BUILD SUCCESSFUL`、`BUILD_RC=0`。AAR 生成命令：
+  `gomobile bind -target=android -androidapi 24 -javapkg=com.ltmesh.android -o android/app/libs/androidbridge.aar ./mobile/androidbridge`
+- `go.mod` 含 `tool golang.org/x/mobile/cmd/gobind`；`go get -tool golang.org/x/mobile/cmd/gobind@latest` 引入 x/mobile 及 x/mod/x/tools/x/sync 等构建期依赖，并升级 x/crypto/x/net；这些不进入 Android App 运行时逻辑，AAR 仍只包含 ltmesh Go 代码与现有 Go 依赖。
+
+APK 检查通过：`aapt2 dump badging` 显示 package `com.ltmesh.android`、versionName `0.4.0`、compile/targetSdk 35、minSdk 24、四个 ABI、debuggable；`apksigner verify` 显示 Android Debug 证书、APK Signature Scheme v2 通过（v1/v3 未启用）；`unzip -l` 未见 `identity.json`、`config.json`、`management.token`、日志、`wintun`、`.pem`/`.key`。Manifest 确认 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`POST_NOTIFICATIONS`，service `exported=false`、`BIND_VPN_SERVICE`、`foregroundServiceType=specialUse` 和 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`。
+
+### 6.2 自动测试与实际设备/模拟器验证
+
+- `go vet ./...`、`go test ./...` 通过；`mobile/androidbridge` 仅在 `androidtest` tag 下编译，`go test -tags androidtest ./mobile/androidbridge`、`go test -race ./internal/mesh ./internal/gateway`、`go test -race -tags androidtest ./mobile/androidbridge` 通过。
+- 覆盖：fd 读写/非阻塞/Close；`VpnService.Builder` 参数、peer `/32`/LAN 路由、拒绝 `0.0.0.0/0`；control lease/成员获取、保持连接、Start/Stop 清理；control 获取失败；配置原子保存/0600；私钥不入日志/状态。
+- 实际 Android 14（API 34）x86_64 模拟器（emulator 37.3.10）验证：
+  - 首次启动生成 Ed25519 身份，显示 64-hex 公钥，identity/config 权限 0600；
+  - 配置加载、保存、非法高级 JSON 被拒绝且旧文件不损坏；
+  - Android 13+ 通知权限弹窗（授权流程）；`VpnService.prepare` 授权弹窗，拒绝后没有 service/TUN；
+  - 允许后 `establish()` 建立 `tun0` 10.200.0.10/32、MTU 1200；specialUse 前台通知显示 Connected，通知含 Stop；
+  - 通知 Stop：TUN、service、通知均清理；UI Disconnect：TUN、service、通知均清理；
+  - 屏幕旋转（display rotation 1）后 TUN/service 保持，Linux 对端 ping 仍成功；
+  - 进程强停：TUN/service 清理且无自动重连；
+  - 用临时第二 VPN App 触发 `onRevoke`：`LtmeshVpnService`、TUN、通知清理，UI 状态记录 `VPN permission revoked`；
+  - 经 control 获取租约、强制 relay 连接 Linux 对端 10.200.0.11：双向 ICMP、Android 访问该对端授权的 TCP 9090 服务成功；UI 显示 `peer host-peer 10.200.0.11 connected path=relay`，relay 日志有会话建立/关闭。
+- 未执行/未通过：Android 15（API 35）模拟器因宿主 1.9 GiB 内存下系统服务/UI 不稳定，未作为通过依据；真实设备/OEM、Android 直连、网络切换、`establish()` 被其他 VPN 占用、Android 仪器测试、客户端访问 Linux LAN 网关未验证。临时测试工具、身份、配置、控制/relay/peer 进程和模拟器测试文件不进入仓库。
+
+### 6.3 复现构建
 
 ```sh
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
-export ANDROID_NDK_HOME=/path/to/android-ndk
-go install golang.org/x/mobile/cmd/gomobile@latest
-export PATH="$PATH:$(go env GOPATH)/bin"
-sh scripts/build-android.sh
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+export PATH="$HOME/go/bin:$ANDROID_HOME/platform-tools:$PATH"
+go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+gomobile init
+sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
+# or: BUILD_LOG=/tmp/ltmesh-android-build.log sh scripts/build-android.sh
 ```
 
-脚本生成 `android/app/libs/androidbridge.aar`（不提交）并执行 Gradle `assembleDebug`，输出 `dist/android/ltmesh-0.4.0-android-debug.apk`（debug 签名，仅调试）。`compileSdk/targetSdk=35`、`minSdk=24`。APK 不包含真实身份、私钥、测试 token、日志或测试配置；构建产物目录已 gitignore。
+脚本先 `clean` 再 `assembleDebug`，生成 `android/app/libs/androidbridge.aar`（不提交）并输出 `dist/android/ltmesh-0.4.0-android-debug.apk`（debug 签名，仅调试）。`compileSdk/targetSdk=35`、`minSdk=24`。APK 不包含真实身份、私钥、测试 token、日志或测试配置；构建产物目录已 gitignore。构建前需保证 `go.mod` 中存在 `tool golang.org/x/mobile/cmd/gobind`；本仓库已提交该工具依赖。
 
 ## 7. 已知限制
 
 - 无 Android LAN 网关/forwarding/NAT；只有客户端。无 LuCI、无服务 owner 发布 UI、无默认 WAN 出口/公网 NAT。
 - 不接管/代理 DNS；只安装 peer `/32` 和授权 LAN 前缀路由，不安装默认路由。
 - 没有自动重连、自动更新、账号/云托管、好友系统、精细流量统计 UI、复杂隧道协议设置；不做 iOS/macOS/Windows 网关。
-- Android 进程死亡/强制停止后不保留 VPN 会话；只有 Service 存活期间保持连接。首次真实设备验证需覆盖不同 Android 版本/OEM 的 `onRevoke`、通知权限、`establish()` 返回 null、VPN 被其他应用占用、网络切换和直连/relay 路径。
+- Android 进程死亡/强制停止后不保留 VPN 会话；只有 Service 存活期间保持连接。P4B.1 已在 Android 14 模拟器验证 `onRevoke`/通知权限/通知 Stop/UI Disconnect/旋转；真实设备/OEM、`establish()` 返回 null、VPN 被其他应用占用时的失败路径、网络切换和 Android 直连路径仍需补验。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据。
 - gomobile 生成的 Java 名称按 gomobile 当前规则（类 `Androidbridge`、方法首字母小写）；若工具版本变化，用 `scripts/build-android.sh` 重新生成 AAR 并以生成的 API 为准，不手改生成类。

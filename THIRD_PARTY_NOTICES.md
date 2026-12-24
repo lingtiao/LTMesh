@@ -6,8 +6,10 @@ components retain their own licenses:
 - Go standard library and toolchain — BSD-3-Clause
 - github.com/quic-go/quic-go v0.67.0 — MIT
 - golang.org/x/sys v0.51.0 — BSD-3-Clause (including its `windows` package)
-- golang.org/x/crypto v0.60.0 (indirect) — BSD-3-Clause
-- golang.org/x/net v0.64.0 (indirect) — BSD-3-Clause
+- golang.org/x/crypto v0.61.0 (indirect) — BSD-3-Clause
+- golang.org/x/net v0.65.0 (indirect) — BSD-3-Clause
+- golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca (build-time `tool` dependency for gomobile/gobind) — BSD-3-Clause
+- golang.org/x/mod v0.44.0, golang.org/x/sync v0.25.0, golang.org/x/tools v0.54.0 (indirect, build-time) — BSD-3-Clause
 
 P1, P2A, P2B, P3A, P3B, P3C and P3D did not add new Go module dependencies. P1 uses the
 existing `golang.org/x/sys/windows` package and the Windows standard library;
@@ -40,13 +42,13 @@ library packages plus `os/exec` for the OpenWrt fw4/nftables gateway backend;
 the OpenWrt package is built with the official OpenWrt SDK and invokes
 external system tools (`fw4`, `nft`, `uci`, `procd`, `opkg`/`apk`, `ip`),
 which are not bundled. No OpenWrt SDK, firewall, or APK tool source is
-included in the repository. P4B adds no Go module dependency. The Android app uses the Android SDK APIs
+included in the repository. P4B adds no runtime Go module dependency. P4B.1 adds `golang.org/x/mobile` as a `tool` dependency for the `gomobile`/`gobind` build step and upgrades the indirect `golang.org/x/crypto` and `golang.org/x/net` versions; these Android build tools are not runtime libraries, while the upgraded modules are the existing crypto/net dependencies already carried by the Go core. The Android app uses the Android SDK APIs
 (Java) and is built with Gradle and the `gomobile` development tool; neither
 the Android SDK, Gradle, `gomobile`, nor generated AAR is bundled in this
 repository. The generated Android AAR contains ltmesh's Go code and no
 third-party runtime library beyond the existing Go dependencies. No GPL/AGPL
 dependency is added.
-No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
+No new runtime module dependencies, third-party UI framework, CGO library, GPL/AGPL
 dependency, or Wintun component is included. Packaging scripts invoke only
 system tools (`go`, `tar`, `zip`, `python3`, `systemd`, PowerShell/icacls on
 Windows, and the official OpenWrt SDK on the build host), which are not bundled.

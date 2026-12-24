@@ -13,7 +13,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
-import android.system.Os;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -44,13 +43,9 @@ public class LtmeshVpnService extends VpnService {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
-        try {
-            engine = CoreHolder.get(this);
-        } catch (Exception e) {
-            Log.e(TAG, "unable to initialize Go core", e);
-            LtmeshStatus.phase = "error";
-            LtmeshStatus.error = "Core initialization failed: " + message(e);
-        }
+        // The Go engine is initialized on the executor in connect(), never on
+        // the main thread: first native initialization can exceed the ANR
+        // deadline on a slow emulator/device.
     }
 
     @Override
@@ -145,7 +140,7 @@ public class LtmeshVpnService extends VpnService {
             int fd = pfd.detachFd();
             pfd.close();
             if (stopping) {
-                Os.close(fd);
+                ParcelFileDescriptor.fromFd(fd).close();
                 safeStop(e);
                 return;
             }
