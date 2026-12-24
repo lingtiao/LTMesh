@@ -17,8 +17,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let provider = protocolConfiguration as? NETunnelProviderProtocol
         let providerConfig = provider?.providerConfiguration?[SharedStorage.providerConfigKey] as? String
 
-        let storage = try SharedStorage.configPath()
-        let identity = try SharedStorage.identityPath()
+        let storage: (path: String, appGroupAvailable: Bool)
+        let identity: (path: String, appGroupAvailable: Bool)
+        do {
+            storage = try SharedStorage.configPath()
+            identity = try SharedStorage.identityPath()
+        } catch {
+            completionHandler(error)
+            return
+        }
         if !storage.appGroupAvailable || !identity.appGroupAvailable {
             NSLog("ltmesh: App Group unavailable; using providerConfiguration config and extension-local identity path")
         }
@@ -278,11 +285,4 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    override func sleep(completionHandler: @escaping () -> Void) {
-        completionHandler()
-    }
-
-    override func wake(completionHandler: @escaping () -> Void) {
-        completionHandler()
-    }
 }
