@@ -17,15 +17,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let provider = protocolConfiguration as? NETunnelProviderProtocol
         let providerConfig = provider?.providerConfiguration?[SharedStorage.providerConfigKey] as? String
 
-        let storage: (configPath: String, appGroupAvailable: Bool)
-        let identity: (path: String, appGroupAvailable: Bool)
-        do {
-            storage = try SharedStorage.configPath()
-            identity = try SharedStorage.identityPath()
-        } catch {
-            completionHandler(error)
-            return
-        }
+        let storage = try SharedStorage.configPath()
+        let identity = try SharedStorage.identityPath()
         if !storage.appGroupAvailable || !identity.appGroupAvailable {
             NSLog("ltmesh: App Group unavailable; using providerConfiguration config and extension-local identity path")
         }
@@ -37,7 +30,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             } catch {
                 // The engine is not initialized yet; read the App Group file
                 // directly only to discover the config JSON.
-                if let data = FileManager.default.contents(atPath: storage.configPath),
+                if let data = FileManager.default.contents(atPath: storage.path),
                    let text = String(data: data, encoding: .utf8) {
                     configJSON = text
                 }
@@ -50,7 +43,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let nodeName = (try? JSONSerialization.jsonObject(with: Data(configJSON.utf8)) as? [String: Any])?["name"] as? String ?? "ios-client"
         do {
-            _ = try core.initialize(configPath: storage.configPath, identityPath: identity.path, name: nodeName)
+            _ = try core.initialize(configPath: storage.path, identityPath: identity.path, name: nodeName)
         } catch {
             completionHandler(error)
             return
@@ -285,11 +278,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    override func sleep(withCompletionHandler completionHandler: @escaping () -> Void) {
+    override func sleep(completionHandler: @escaping () -> Void) {
         completionHandler()
     }
 
-    override func wake(withCompletionHandler completionHandler: @escaping () -> Void) {
+    override func wake(completionHandler: @escaping () -> Void) {
         completionHandler()
     }
 }
