@@ -26,11 +26,19 @@ def entitlements(path: Path) -> dict:
         check=True,
         capture_output=True,
     )
-    raw = result.stdout + result.stderr
+    # codesign writes the XML entitlements to stdout and status text such as
+    # "Executable=..." to stderr. Do not concatenate the streams: trailing
+    # status text after </plist> is not valid plist input.
+    raw = result.stdout
+    if b"<?xml" not in raw:
+        raw = result.stderr
     start = raw.find(b"<?xml")
     if start < 0:
         fail(f"no entitlements XML found for {path}")
-    return plistlib.loads(raw[start:])
+    end = raw.find(b"</plist>", start)
+    if end < 0:
+        fail(f"unterminated entitlements XML for {path}")
+    return plistlib.loads(raw[start:end + len(b"</plist>")])
 
 
 def require(condition: bool, message: str) -> None:
