@@ -59,7 +59,7 @@ jobs:
           test -s ios/PacketTunnel/libltmeshcore.a
           test -s ios/PacketTunnel/libltmeshcore.h
           grep -q 'ltmesh_engine_new' ios/PacketTunnel/libltmeshcore.h
-          nm -gU ios/PacketTunnel/libltmeshcore.a | grep -E '(_|)ltmesh_engine_(new|start_with_fd|status_json|logs_json)'
+          nm -gU ios/PacketTunnel/libltmeshcore.a | grep -E 'ltmesh_engine_(new|start_with_fd|status_json|logs_json)'
 
       - name: Install XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
