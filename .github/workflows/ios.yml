@@ -79,9 +79,6 @@ jobs:
 
       - name: Build and ad-hoc sign TrollStore IPA
         if: ${{ inputs.signing_mode == 'trollstore' }}
-        env:
-          APP_ENTITLEMENTS: App/App.entitlements
-          EXT_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
         run: |
           set -euo pipefail
           xcodebuild \
@@ -97,8 +94,8 @@ jobs:
             DEVELOPMENT_TEAM= \
             APP_PROFILE= \
             EXT_PROFILE= \
-            APP_ENTITLEMENTS="$APP_ENTITLEMENTS" \
-            EXT_ENTITLEMENTS="$EXT_ENTITLEMENTS" \
+            APP_ENTITLEMENTS=App/App.entitlements \
+            EXT_ENTITLEMENTS=PacketTunnel/PacketTunnel.entitlements \
             MARKETING_VERSION="$VERSION" \
             build
           APP=ios/build/Build/Products/Release-iphoneos/ltmesh.app
