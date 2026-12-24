@@ -1,0 +1,139 @@
+# ltmesh iOS 客户端（P4C）
+
+P4C 实现个人使用的 iOS 客户端：SwiftUI App + PacketTunnel NetworkExtension，Go 核心编译为 iOS static c-archive，由 Swift 直接静态链接。目标是 TrollStore 可安装 IPA，并可选提供用户自带企业证书签名路径；不做 App Store、TestFlight、产品化发布或 macOS 桌面客户端。
+
+本项目许可证为 MITNC-1.0；iOS 代码为 ltmesh 独立实现，没有复制 gullix-lt 的 AGPL 源码。仅参考其已验证的构建/签名模式：c-archive、`NEPacketTunnelFlow` 与 Unix socketpair、macOS `codesign` ad-hoc 签名及 synthetic entitlements。
+
+## 1. 架构
+
+```text
+SwiftUI App (com.ltmesh.ios)
+  ├─ Go c-archive: identity/config/validate (不启动 core)
+  ├─ NETunnelProviderManager / providerConfiguration(vpn config JSON)
+  └─ App Group: group.com.ltmesh.ios (config.json + identity.json)
+             │
+             ▼
+PacketTunnel.appex (com.ltmesh.ios.tunnel)
+  NEPacketTunnelProvider
+    ├─ Go c-archive (ioslib)
+    │    identity/config → control acquire → PrepareVPN
+    │    StartWithFD(packet socketpair fd) → mesh/relay/p2p/ACL
+    │    ATTACH/Bridge: Unix SOCK_DGRAM read/write
+    ├─ AF_UNIX SOCK_DGRAM socketpair
+    │    Swift fds[0] ↔ Go fds[1]
+    └─ NEPacketTunnelFlow.readPackets/writePackets
+         ├─ readPackets: OS IP packets → socketpair → Go core
+         └─ Go core IP packets → socketpair → writePackets
+```
+
+- `ioslib` 是 `package main` 的 cgo 导出包；`go build -buildmode=c-archive -o ios/PacketTunnel/libltmeshcore.a ./ioslib` 生成 `.a` 与 `libltmeshcore.h`。
+- `ioslib/engine.go` 复用现有 `identity`、`config`、`control`、`mesh`、`manage` 包；`StartWithFD` 只把 socketpair fd 包成 `internal/tun/ios_packet.go` 的 `IOSPacketDevice`，不创建 `/dev/net/tun`、不执行 `ip`、不启动外部 `ltmeshd`。
+- `internal/mesh/android_mesh.go` 的移动端 adapter 增加 `ios` build tag（并保留 `android`/`androidtest`），复用 `PrepareAndroidTUN`/`RunWithTUN` 的 mesh/ACL/relay/tunnel/control 逻辑；iOS 只作客户端。
+- `internal/tun/ios_packet.go` 仅在 `ios`（Linux 测试用 `iostest` tag）编译；`internal/tun/ios_tun_open.go` 在 iOS 上让通用 `tun.Open` 明确失败，防止误走 TUN 驱动。
+- iOS 上 `NEPacketTunnelNetworkSettings` 只设置 IPv4 本地 `/32`、MTU、peer `/32` 和授权 LAN CIDR 的 `includedRoutes`；**不安装 `0.0.0.0/0`，不设置 DNS**。LAN/forwarding/NAT 不属于 iOS；iOS 可作为客户端访问 Linux/OpenWrt 网关发布的授权 CIDR。
+
+## 2. Go c-archive C API
+
+所有返回字符串的函数都返回由 Go 分配的 JSON；调用方用 `ltmesh_free_string` 释放。错误通过 `{"ok":false,"error":"..."}` 返回，不暴露私钥、E2E 会话密钥、token 或明文载荷。
+
+| C API | 用途 |
+|---|---|
+| `ltmesh_engine_new(config_path, identity_path, name)` | 加载/创建 App Group 内的 Ed25519 身份；不启动 core |
+| `ltmesh_engine_free()` | 停止并释放进程内的唯一 Engine |
+| `ltmesh_engine_load_config()` / `ltmesh_engine_save_config(json)` | 读取/原子保存配置（严格校验、0600） |
+| `ltmesh_engine_export_public_key()` | 只返回 64-hex 公钥 |
+| `ltmesh_engine_validate_config(json)` | 校验静态/control 配置，返回 `"config OK"` |
+| `ltmesh_engine_control_acquire_config(json)` | 连接 control、获取 lease/members、发布服务/路由，返回 effective JSON |
+| `ltmesh_engine_prepare_vpn(effective)` | 返回 `{"virtual_ip","mtu","routes","allow_no_peers"}`；拒绝默认路由 |
+| `ltmesh_engine_start_with_fd(effective, fd)` | 接管 packet fd 并运行进程内 mesh；失败时关闭 fd |
+| `ltmesh_engine_stop()` | 取消 core/control、关闭 socket/fd、等待清理 |
+| `ltmesh_engine_status_json()` / `ltmesh_engine_logs_json(limit)` | 安全状态/有界脱敏日志 |
+| `ltmesh_engine_state()` / `ltmesh_engine_error_message()` | 生命周期/安全错误文本 |
+| `ltmesh_free_string(ptr)` | 释放 C 字符串 |
+
+C API 构建与符号检查由 workflow 执行（`nm -gU` 检查 `ltmesh_engine_new`、`ltmesh_engine_start_with_fd`、`ltmesh_engine_status_json`、`ltmesh_engine_logs_json`）。同一套 Go Engine 逻辑在 Linux 上通过 `-tags iostest` 单测（身份、配置、`PrepareVPN`、日志不泄露私钥）和 `internal/tun` socketpair 单测验证。
+
+## 3. PacketBridge
+
+`PacketTunnel/TunnelProvider.swift`：
+
+1. 从 `NETunnelProviderProtocol.providerConfiguration["config_json"]` 读取配置；若缺失则尝试 App Group 的 `config.json`。
+2. 用 App Group 路径初始化 Go Engine；调用 `controlAcquireConfig` 得到 effective config，再调用 `prepareVPN` 得到虚拟 IP/MTU/routes。
+3. 校验/拒绝 `0.0.0.0/0`，构造 `NEPacketTunnelNetworkSettings`：`NEIPv4Settings` 本地 `/32`、`MTU`、每个 peer/LAN prefix 的 `NEIPv4Route`；`dnsSettings=nil`。
+4. `setTunnelNetworkSettings` 成功后创建 `socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds)`；两端设非阻塞、`SO_NOSIGPIPE`、1 MiB `SO_RCVBUF`/`SO_SNDBUF`；`fds[1]` 交给 Go `startWithFD`，`fds[0]` 留给 Swift。
+5. `packetFlow.readPackets` → Swift 将每个 IP 包写入 fds[0] → Go `IOSPacketDevice.ReadPacket`；Go `WritePacket` → Swift DispatchSource 读取 fds[0] → 按首字节 IP version 选择 `AF_INET`/`AF_INET6` → `writePackets`。
+6. 错误、丢包计数通过 `NSLog` 和 `sendProviderMessage("status")` 返回；App 不在 `providerConfiguration` 中保存私钥。`stopTunnel`/失败路径取消读循环、调用 Go `stop` 并关闭 Swift fd。
+7. 没有自动重连、没有 on-demand；扩展被系统终止、网络切换或 core 失败时不会伪装为 connected，用户需在 App 重新 Connect。
+
+## 4. App/Extension 共享配置与身份
+
+- App Group：`group.com.ltmesh.ios`。路径 `identity.json`、`config.json`，0600。
+- App 通过 Go c-archive 初始化身份、校验/保存配置、显示公钥/状态；App 不启动 core、不建立 TUN。
+- Extension 的 `providerConfiguration` 传配置 JSON（仅 public key/地址/路由，无身份私钥）；App Group 是主路径。
+- 如果 TrollStore 上 App Group 容器不可用，Extension 记录错误并使用 `providerConfiguration` 的配置 + Extension 自己的 identity 容器（通过 `FileManager` 的 applicationSupport 路径），App 也会显示 warning；不会静默丢失配置。此时 App 与 Extension 的身份可能不同，需要在设备上查明并让 control 成员使用 Extension 公钥；该 fallback 尚未在真实设备上验证。
+- `NETunnelProviderProtocol.providerConfiguration` 中不放私钥、token 或 E2E 密钥。
+
+## 5. TrollStore 签名
+
+`ios/App/App.entitlements` 和 `ios/PacketTunnel/PacketTunnel.entitlements` 都包含：
+
+- `com.apple.application-identifier`: `LTMESH01.com.ltmesh.ios` / `LTMESH01.com.ltmesh.ios.tunnel`
+- `com.apple.developer.team-identifier`: `LTMESH01`
+- `com.apple.developer.networking.networkextension`: `packet-tunnel-provider`
+- `com.apple.security.application-groups`: `group.com.ltmesh.ios`
+
+Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scripts/sign_trollstore.sh`：
+
+1. 对嵌套框架（当前无）签名；
+2. 用 Extension entitlements 对 `PacketTunnel.appex` 做 `codesign --force --sign -`；
+3. 用 App entitlements 对 `ltmesh.app` 做 `codesign --force --sign -`；
+4. `codesign --verify --deep --strict --verbose=2`；
+5. `ios/scripts/check_entitlements.py` 读取 `codesign -d --entitlements :-`，断言 application-identifier/team/networkextension/app group，以及 Info.plist bundle ID/NSExtension；
+6. 复制 `Payload/ltmesh.app` 并 zip 成 `ltmesh-<version>-ios-trollstore.ipa`，输出 `.sha256`。
+
+不使用 `ldid`、不交付 unsigned IPA。ad-hoc entitlements 被 iOS/`nesessionmanager` 接受与否必须在真实 TrollStore 设备上验证。
+
+## 6. GitHub Actions
+
+`.github/workflows/ios.yml` 仅支持 `workflow_dispatch`，输入：
+
+- `signing_mode`: `trollstore`（默认）/ `enterprise`
+- `version`: 默认 `0.4.0`
+- `runner`: 默认 `macos-15-intel`
+- `release_tag`: 可选；为空不创建 Release；拒绝覆盖 `v0.4.0`
+
+步骤：Go c-archive → XcodeGen 2.49.1 (pinned release) → XcodeGen 生成项目 → no-codesign xcodebuild → ad-hoc codesign/entitlements/IPA → 检查 IPA → 上传 artifact；可选 `gh release create`。TrollStore artifact 名称 `ltmesh-<version>-ios-trollstore`。
+
+企业签名分支只在 `signing_mode=enterprise` 时执行；需要 GitHub Secrets：
+`IOS_ENTERPRISE_P12_BASE64`、`IOS_ENTERPRISE_P12_PASSWORD`、`IOS_ENTERPRISE_TEAM_ID`、`IOS_ENTERPRISE_APP_PROFILE_BASE64`、`IOS_ENTERPRISE_EXT_PROFILE_BASE64`，可选 `IOS_ENTERPRISE_SIGNING_IDENTITY`。它导入临时 keychain、安装 profile、检查 profile 的 networkextension/app group，然后 `xcodebuild archive` + `-exportArchive method=enterprise`。
+
+**本仓库没有企业证书/profile；企业分支仅实现、未实际运行。** 没有企业 secrets 时 TrollStore 分支仍可正常构建；企业模式不会伪造签名。
+
+## 7. 实际验证状态
+
+### 已执行
+
+- Linux 上 `go vet ./...`、`go test ./...` 通过；`go test -tags iostest ./internal/tun ./ioslib` 通过（packet socketpair 读写/非阻塞/关闭、Go 身份/配置/PrepareVPN/日志脱敏）。
+- GitHub Actions run [51564556705](https://github.com/lingtiao/LTMesh/actions/runs/51564556705)（commit `d656f16`）成功：实际 runner 为 macOS ARM64 GitHub Actions runner，Xcode 16.4（16F6），iPhoneOS18.5 SDK；`macos-15-intel` 排队/不可用后改用 workflow input `runner=macos-15`，并记录该替代。Go c-archive、XcodeGen 2.49.1、无签名 App/Extension 构建、ad-hoc codesign、entitlements 检查、IPA 检查和 artifact 上传均成功。
+- 实际 IPA：`dist/ios/ltmesh-0.4.0-ios-trollstore.ipa`，7,050,593 字节，SHA-256 `030e0aa0eddd2ebeda40274c09e4bf4486024396c893a484ffe06156b929539a`；app bundle `com.ltmesh.ios`、extension `com.ltmesh.ios.tunnel`、版本 0.4.0、最低 iOS 15.0。IPA 含 `Payload/ltmesh.app/ltmesh` 与 `Payload/ltmesh.app/PlugIns/PacketTunnel.appex/PacketTunnel`；未含 identity/config/token/profile/p12/Wintun/log。
+- CI entitlements 检查输出：app `identifier=LTMESH01.com.ltmesh.ios team=LTMESH01 networkextension=['packet-tunnel-provider'] app_groups=['group.com.ltmesh.ios']`；extension `identifier=LTMESH01.com.ltmesh.ios.tunnel team=LTMESH01 networkextension=['packet-tunnel-provider'] app_groups=['group.com.ltmesh.ios']`；`codesign --verify --deep --strict` 通过。
+- 企业签名分支未实际运行（无证书/profile）；TrollStore 真机安装/PacketTunnel 连接未验证，因此本交付不能声明 iOS VPN 已可用。
+
+### 未执行/阻塞
+
+- **TrollStore 真实设备安装未验证**，因此不能声称 TrollStore VPN/PacketTunnel 已可用。需要设备上确认：TrollStore 安装、App Group 容器是否可用、`NEVPNManager`/`NETunnelProviderManager` 授权、PacketTunnel 启动、Go core 运行、虚拟 IP/peer 路由、control/rendezvous/relay 连接、Linux 对端 ICMP/TCP，以及 Stop/强停/Extension 终止清理。
+- 真实 iOS 版本/OEM、设备型号、TrollStore 版本和 entitlement 结果待记录。
+- 企业签名分支未实际运行（无证书/profile）。
+- 未做 iOS 真机 instrumentation/自动化测试；Swift 仅由 CI 编译和 codesign 验证。
+- 无 App Store/TestFlight、无 macOS 客户端、无 iOS LAN 网关/forwarding/NAT、无服务代理、无账号/自动更新/云托管、无自动重连。
+
+## 8. 用户侧安装步骤（待真机验证）
+
+1. 从 GitHub Actions artifact 下载 `ltmesh-<version>-ios-trollstore.ipa` 和 `.sha256`。
+2. 核对 SHA-256；在已安装 TrollStore 的 iPhone 上通过 TrollStore 打开 IPA 安装。
+3. 启动 App，保存 control/relay 配置（或高级 JSON）；记录 App 显示的 64-hex 公钥。
+4. 在 control 网络中把该公钥加入成员；点击 Connect 并允许 VPN 配置。
+5. 若连接失败，检查 Extension 日志（App 的 Refresh extension status/logs）以及是否出现 App Group 不可用 warning；如 App Group 不可用，使用 Extension 自身公钥完成 control 成员配置。
+6. 验证与 Linux/OpenWrt 节点直连或 relay、授权 TCP/ICMP、Stop/断开后的 TUN/扩展清理。
+
+在真机验收前，本交付只能声明“CI 构建、ad-hoc 签名、IPA 结构与 entitlements 检查完成”，不能声明 TrollStore VPN 已通过。

@@ -2,7 +2,7 @@
 
 `ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，目标平台为 Windows、Linux、OpenWrt 和 Android。
 
-当前仓库处于 **P4B.1 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由、P3E 的本地管理/交付和 P4A 的 OpenWrt 24.10/25.12 网关与打包之上，完成 Android 客户端：Java/Gradle App、`VpnService` 前台服务、`VpnService.Builder.establish()` 的 TUN fd 适配，以及进程内的 Go 核心桥接（`mobile/androidbridge`）；Go 核心复用现有 identity/control/rendezvous/relay/p2p/tunnel/mesh/config/ACL，Android 只作客户端，不实现 LAN 网关。P4B.1 已在隔离 Linux 构建主机安装 Java 17、Android SDK platform 35/build-tools 35.0.0/NDK 27、Gradle 8.9 和 gomobile，实际生成 AAR 与 debug APK，并在 Android 14（API 34）x86_64 模拟器验证 VPN 授权/拒绝、`onRevoke`、前台通知及 Stop、UI Disconnect、身份/配置、旋转/进程强停清理，以及经 relay 与 Linux 对端的 ICMP/TCP 服务访问。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据；真实设备/OEM、Android 直连、网络切换和客户端 LAN 网关访问尚未验证，APK 为 debug 签名，不可作为生产发布。桌面/服务器 Linux 继续使用 systemd + iptables 网关，OpenWrt 继续使用 procd + fw4/nftables，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、iOS、macOS、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P4C 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由、P3E 的本地管理/交付和 P4A 的 OpenWrt 24.10/25.12 网关与打包之上，完成 Android 客户端：Java/Gradle App、`VpnService` 前台服务、`VpnService.Builder.establish()` 的 TUN fd 适配，以及进程内的 Go 核心桥接（`mobile/androidbridge`）；Go 核心复用现有 identity/control/rendezvous/relay/p2p/tunnel/mesh/config/ACL，Android 只作客户端，不实现 LAN 网关。P4B.1 已在隔离 Linux 构建主机安装 Java 17、Android SDK platform 35/build-tools 35.0.0/NDK 27、Gradle 8.9 和 gomobile，实际生成 AAR 与 debug APK，并在 Android 14（API 34）x86_64 模拟器验证 VPN 授权/拒绝、`onRevoke`、前台通知及 Stop、UI Disconnect、身份/配置、旋转/进程强停清理，以及经 relay 与 Linux 对端的 ICMP/TCP 服务访问。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据；真实设备/OEM、Android 直连、网络切换和客户端 LAN 网关访问尚未验证，APK 为 debug 签名，不可作为生产发布。P4C 新增 iOS 客户端：Go `ioslib` c-archive、SwiftUI App 与 PacketTunnel Extension、`NEPacketTunnelFlow`/`AF_UNIX SOCK_DGRAM socketpair` 桥、App Group 与共享配置、TrollStore ad-hoc codesign 与企业签名可选 workflow；GitHub Actions macOS runner 已成功生成并签名 TrollStore IPA，TrollStore 真机安装/PacketTunnel 连接尚未验证。桌面/服务器 Linux 继续使用 systemd + iptables 网关，OpenWrt 继续使用 procd + fw4/nftables，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、macOS、Windows 原生托盘/服务和自动升级仍不在当前阶段；iOS 真机 TrollStore 验收未完成。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -15,7 +15,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 如果未来要随产品一起分发 `wintun.dll`，必须由项目方先完成相关许可证评估或另行取得授权；本轮不做该判断，也不擅自更改本项目许可证。
 - 完整事实记录和放置方式见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
-## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A + P4B + P4B.1）
+## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A + P4B + P4B.1 + P4C）
 
 - Ed25519 设备身份（公钥即节点身份）与 `--print-key`
 - 自签 Ed25519 证书，TLS 1.3 双向认证，公钥固定校验
@@ -43,8 +43,9 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - P3E 管理界面与交付：`--manage` 本地管理 API/内嵌 Web UI（loopback + bearer token + CSRF/同源 + CSP）、安全配置保存/校验/备份/回滚、脱敏有界日志、核心启动/停止/重启、服务/路由/peer 状态；Linux systemd/tar.gz 安装脚本、Windows 管理员安装/卸载/开机任务；可重复发布构建与包内容检查
 - P4A OpenWrt 网关与打包：24.10 opkg `.ipk`、25.12 apk-tools `.apk`（未签名，官方 SDK 打包）；procd 服务、`/etc/ltmesh` 持久配置/身份/token、loopback 管理经 SSH 隧道；fw4 原生 UCI include 的 nftables forward/srcnat 网关后端（授权 peer → 显式 LAN CIDR、按需 NAT、peer 来源兜底 DROP、`ip_forward` 保存/恢复、fw4 reload 保留规则、崩溃/停止/卸载清理）；桌面 Linux 仍为 iptables 网关
 - P4B Android 客户端：`VpnService` 前台服务与通知、`VpnService.Builder.establish()` fd 适配、app 私有目录身份/配置（0600、禁止备份/外存）、Go 进程内核心桥接 `mobile/androidbridge`（control 获取/续租、`PrepareVPN` 路由/MTU、`StartWithFD`/Stop、状态/脱敏日志、公钥导出）、基本配置/状态界面；Android 只作客户端，不运行 `ltmeshd` 外部进程、不用 `/dev/net/tun` 或 `ip`、不接管 DNS/默认路由。P4B.1 完成真实工具链构建：生成 `androidbridge.aar` 与 debug APK；APK 含 `armeabi-v7a/arm64-v8a/x86/x86_64`，已在 Android 14 模拟器验证 VPN 授权/拒绝、`onRevoke`、前台通知 Stop、UI Disconnect、relay ↔ Linux 对端 ICMP/TCP 服务访问
+- P4C iOS 客户端：Go `ioslib` static c-archive（不通过 gomobile）、SwiftUI App + PacketTunnel Extension、`NEPacketTunnelFlow` + `AF_UNIX SOCK_DGRAM` socketpair、App Group/`providerConfiguration` 共享配置、TrollStore ad-hoc `codesign` 与企业签名可选路径；GitHub Actions macOS runner 已生成并签名 TrollStore IPA。TrollStore 真机安装/PacketTunnel 连接尚未验证；iOS 仅作客户端，不实现 LAN 网关
 
-当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS/iPhone、macOS；Android 不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
+当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS 生产化发布/App Store/TestFlight、macOS 桌面；Android 和 iOS 都不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
 
 ## 平台矩阵
 
@@ -54,7 +55,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 | Linux（systemd） | 是 | 是（iptables） | systemd unit、tar.gz、iptables 网关 | netns/单元/race 回归通过 |
 | OpenWrt 24.10 / 25.12 | 是 | 是（fw4/nftables） | 官方 SDK `.ipk` / 未签名 `.apk`、procd | 24.10.8/25.12.7 x86_64 真 VM 通过 |
 | Android | 是（VpnService） | 否 | Java/Gradle App + gomobile AAR 桥接；debug APK 已构建 | Go Android-tag 测试、真实 AAR/APK、Android 14 x86_64 模拟器 VPN 授权/拒绝、onRevoke、通知 Stop、UI Disconnect、旋转/强停及 relay ↔ Linux 服务访问通过；Android 15 模拟器不稳定，真实设备/直连/网络切换/LAN 未验证 |
-| iOS / iPhone | 后续（P4C） | 未定 | 需要 macOS/Xcode/NetworkExtension 工具链 | 本阶段未实现 |
+| iOS / iPhone（TrollStore 个人版） | 是（PacketTunnel） | 否 | Go c-archive + SwiftUI App/PacketTunnel + XcodeGen + macOS runner | CI 构建、ad-hoc codesign、entitlements/IPA 检查通过；TrollStore 真机安装/PacketTunnel 连接未验证 |
 | macOS 桌面 | 不支持 | 不适用 | 不新增 macOS 支持 | 本阶段不实现 |
 
 ## 构建
@@ -109,6 +110,8 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge
 go test -race -tags androidtest ./mobile/androidbridge
 ```
+
+iOS 客户端不依赖本地 macOS：由 [`.github/workflows/ios.yml`](.github/workflows/ios.yml) 的 macOS runner 构建 Go c-archive、XcodeGen 项目、无签名 App/PacketTunnel，再用 `codesign` ad-hoc 签名并打包 TrollStore IPA。当前默认首选 `macos-15-intel`；本次实际使用 `runner=macos-15`（ARM64，Xcode 16.4），TrollStore 真机验证仍未完成。架构、C API、PacketBridge、App Group、entitlements、构建/签名与限制见 [`docs/IOS.md`](docs/IOS.md)。
 
 ## Windows 依赖：wintun.dll（用户自备）
 
@@ -453,7 +456,7 @@ Windows 管理员 PowerShell 中额外传入 `--wintun-dll`：
 - **Linux 安装**：发布 tar.gz 包含 Linux/amd64 二进制、systemd unit、`install.sh`/`uninstall.sh`、示例 config、README/LICENSE/部署文档。`sudo ./share/ltmesh/install.sh` 安装到 `/usr/bin`、`/etc/ltmesh`（配置/示例）、`/var/lib/ltmesh`（身份/token/settings/状态，0700）、`/lib/systemd/system/ltmesh.service`、`/usr/share/doc/ltmesh`；systemd 以 root 运行以创建 TUN 和 Linux 网关 iptables/ip_forward，日志走 journald。`--prefix DIR --no-systemd` 可用于隔离安装验证；`uninstall.sh` 默认保留配置/身份/状态，`--purge` 才会删除。也可不启用 systemd 直接用 `ltmeshd --manage` 或仅用 CLI 运行。
 - **Windows 安装**：发布 zip 包含 Windows/amd64 二进制、`install.ps1`/`uninstall.ps1`、示例 config 和文档。管理员 PowerShell 执行 `install.ps1` 安装到 `%ProgramFiles%\ltmesh`、配置目录 `%ProgramData%\ltmesh`、受限状态目录 `%ProgramData%\ltmesh\state`（Administrators/SYSTEM，含身份/token/settings/log）；创建 `ltmesh Management` 开机 logon task（最高权限）和 Start Menu URL 快捷方式。**不提供原生 Windows 服务或托盘**：本阶段用管理员 logon task 后台运行管理/核心，网页界面访问 loopback；退出任务或卸载前脚本会先请求 `/api/core/stop` 做 TUN/路由清理。Wintun DLL 不入库、不打包；用户在 UI settings 配置路径或安装时传 `-WintunDll`；TUN 仍需管理员权限。卸载默认保留配置/身份/状态，`-Purge` 删除。
 - **构建与包检查**：`sh scripts/build-release.sh` 读取根 `VERSION`，统一注入 `internal/version.Version`，构建 Linux/Windows 二进制并生成 `dist/ltmesh-<version>-linux-amd64.tar.gz` 和 `dist/ltmesh-<version>-windows-amd64.zip`；`scripts/check-release.py` 校验包内必需文件和禁止项（无 `wintun.dll`、无 `config.json`/identity/日志/token/state/测试文件、示例配置不含真实 64-hex key）。发布脚本不包含身份、测试 key、日志、状态或 Wintun DLL。
-- **安全边界与当前限制**：管理 API 只监听 loopback；token 只存在受限本地文件，不写日志；配置/身份/日志/状态权限受限；不修改 WAN 默认路由或用户防火墙（Linux 网关仍只操作自己命名的 LTM3D 链）；远程管理、账号体系、自动升级、GUI 原生托盘、Windows 服务、iOS/其他移动端（Android 客户端见 P4B）、动态热更新和断线重连不在本阶段。P3D 的 Windows 网关 forwarding/NAT 未实现限制保持不变。
+- **安全边界与当前限制**：管理 API 只监听 loopback；token 只存在受限本地文件，不写日志；配置/身份/日志/状态权限受限；不修改 WAN 默认路由或用户防火墙（Linux 网关仍只操作自己命名的 LTM3D 链）；远程管理、账号体系、自动升级、GUI 原生托盘、Windows 服务、其他移动端（Android 见 P4B、iOS 见 P4C，iOS 真机未验收）、动态热更新和断线重连不在本阶段。P3D 的 Windows 网关 forwarding/NAT 未实现限制保持不变。
 
 ## 手工直连（P0/P1 兼容模式）
 
@@ -621,7 +624,9 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - P4B Go/Android 适配：`go test ./...`、`go vet ./...`、`go test -tags androidtest ./mobile/androidbridge` 和 race（mesh/gateway/androidbridge）通过；覆盖 fd 读写/非阻塞/Close、`VpnService` Builder 地址/MTU/路由校验（拒绝 `0.0.0.0/0`）、control lease/成员获取与保持连接、Start/Stop 清理、control 获取失败错误、配置原子保存/0600、日志/状态不含私钥；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。`go vet ./...`/`go test -count=1 ./...` 与 P0–P4A 回归保持通过。
 - P4B.1 Android 工具链/APK 验证通过：隔离 Linux 构建主机（Ubuntu 22.04，Go 1.27.0、OpenJDK 17.0.21.1、cmdline-tools 12.0、platform 35、build-tools 35.0.0/34.0.0、NDK 27.0.12077973、Gradle 8.9、gomobile `v0.0.0-20261210021432-8278c22f72ca`、emulator 37.3.10）实际运行 `scripts/build-android.sh`；生成 27,947,478 字节 AAR（4 ABI `libgojni.so`）和 `ltmesh-0.4.0-android-debug.apk`，APK SHA-256 `80ecd46685ad159f54f2bbff9f5b2f9b0459c5778ec293ca63948b64645532fd`。APK 校验：compile/targetSdk 35、minSdk 24、package `com.ltmesh.android`、ABI `armeabi-v7a/arm64-v8a/x86/x86_64`、Android Debug v2 签名、无真实 identity/config/token/log/Wintun/密钥文件；Manifest 含 `BIND_VPN_SERVICE`、`exported=false`、`foregroundServiceType` specialUse 与 FGS subtype。
 - P4B.1 Android 14（API 34）x86_64 模拟器验证通过：Go 桥接生成身份且仅显示 64-hex 公钥；配置加载/保存/非法配置拒绝；通知权限授权流程；`VpnService.prepare` 弹窗、拒绝后无 service/TUN；允许后建立 `tun0`（10.200.0.10/32、MTU 1200）、前台 specialUse 通知（Connected + Stop）；通知 Stop、UI Disconnect、进程强停、屏幕旋转后状态检查以及 `onRevoke`（通过第二个测试 VPN 触发）均清理 TUN/service/通知，状态记录 `VPN permission revoked`，无自动重连。经 control 取得租约并强制 relay 连接 Linux 对端 10.200.0.11：双向 ICMP、Android 经授权 TCP 9090 服务访问通过，应用状态显示 `peer host-peer ... connected path=relay`，relay 日志出现会话建立/关闭。验证用临时工具、身份、配置、控制/relay/peer 进程和模拟器均未写入仓库。
-- P4B.1 未完成/边界：Android 15（API 35）模拟器在 1.9 GiB 宿主机上系统服务/UI 不稳定，未作为通过依据；未在真实 Android 设备/OEM、Android 直连（模拟器 NAT 仅验证 relay）、网络切换、`establish()` 被其他 VPN 占用、客户端 LAN 网关访问上验证；没有 Android instrumentation 测试；APK 为 debug 签名，不能用于生产分发。P4C iPhone 仍未开始，等待 Android 实机验收后再进入。
+- P4B.1 未完成/边界：Android 15（API 35）模拟器在 1.9 GiB 宿主机上系统服务/UI 不稳定，未作为通过依据；未在真实 Android 设备/OEM、Android 直连（模拟器 NAT 仅验证 relay）、网络切换、`establish()` 被其他 VPN 占用、客户端 LAN 网关访问上验证；没有 Android instrumentation 测试；APK 为 debug 签名，不能用于生产分发。P4C 见下。
+- P4C iOS 构建/签名验证通过（CI，不是真机 VPN 通过）：GitHub Actions run [51564556705](https://github.com/lingtiao/LTMesh/actions/runs/51564556705)（commit `d656f16`），实际 runner macOS ARM64 GitHub Actions、Xcode 16.4（16F6）、iPhoneOS18.5 SDK、Go 1.27；`macos-15-intel` 排队/不可用后改用 `runner=macos-15`。成功完成 iOS c-archive（`ioslib`，C 导出符号检查）、XcodeGen 2.49.1、无签名 App/PacketTunnel、`codesign` ad-hoc 签名、entitlements/IPA 检查和 artifact 上传。IPA `dist/ios/ltmesh-0.4.0-ios-trollstore.ipa` 为 7,050,593 字节，SHA-256 `030e0aa0eddd2ebeda40274c09e4bf4486024396c893a484ffe06156b929539a`；app `com.ltmesh.ios`、extension `com.ltmesh.ios.tunnel`、iOS 最低 15.0；IPA 无 identity/config/token/profile/p12/Wintun/log。`codesign --verify --deep --strict` 通过；app/extension entitlements 均含 `LTMESH01` team、`packet-tunnel-provider`、`group.com.ltmesh.ios`，application-identifier 分别为 `LTMESH01.com.ltmesh.ios`/`LTMESH01.com.ltmesh.ios.tunnel`。
+- P4C iOS 未完成/阻塞（关键验收未通过）：**没有可用的 TrollStore iPhone，未完成真机安装、VPN 授权、PacketTunnel 启动、Go core/control/relay/Linux 对端连通和 Stop/Extension 清理验证**；因此不能声明 TrollStore VPN 可用。App Group 容器在 TrollStore 上是否可用、synthetic entitlements 是否被 `nesessionmanager` 接受待真机确认；企业证书签名路径未实际运行（无证书/profile）；未做 iOS instrumentation 测试。iOS 仅实现客户端，不做 LAN 网关、App Store/TestFlight、macOS 客户端、自动重连。
 - Windows 交叉编译、`GOOS=windows go vet ./...` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/gateway/manage/config/mesh/version 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows 非管理员可启动 `ltmeshd --manage` 的管理 API/UI（缺 config 时 core 不启动、start 返回 409），token 文件生成；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
 - 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun/真实 TUN 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping/服务/LAN 路由/网关**；Windows 原生托盘/Windows Service 未实现，本阶段使用管理员 logon Scheduled Task。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。
@@ -652,6 +657,7 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 网关 Linux 规则只针对授权 peer 虚拟 IP、目标 LAN CIDR、`lan_interface` 和本进程 TUN 生效；使用独立链/跳转、不 flush 用户规则、不修改默认路由；对已配置 peer 从 TUN 的未匹配转发做 DROP 兜底；`ip_forward` 只按需从 0 置 1 并在退出恢复；规则失败回滚、进程退出清理。
 - Windows 不支持 LAN 网关 IPv4 forwarding/NAT，配置 `lan_routes` 会在启动时明确失败；Windows 客户端仍可安装授权 LAN 路由并执行共享 ACL。
 - Android 客户端不使用 root、`ltmeshd` 外部进程、`/dev/net/tun` 或 `ip`；仅在用户通过 `VpnService.prepare` 授权后启动前台 VpnService。身份/配置位于 app 私有目录（0600，禁止备份/外存）；桥接只返回公钥、状态和脱敏有界日志，不提供私钥导出；Builder 只安装 peer `/32` 和授权 LAN 路由，不安装默认路由、不接管 DNS；Android 不实现 LAN 网关。
+- iOS 客户端同样不使用 root、`ltmeshd` 外部进程、`/dev/net/tun` 或 `ip`；`NEPacketTunnelFlow` 的 socketpair fd 交给 Go `IOSPacketDevice`，不另写 TUN 驱动。身份/配置在 App Group（`group.com.ltmesh.ios`，0600）；App Group 不可用时 Extension 只在日志/App warning 中明确记录并使用 `providerConfiguration` 配置与自身容器身份，不静默丢失配置。C 桥接不提供私钥导出，日志脱敏；`providerConfiguration` 不包含私钥、token 或 E2E 密钥；只安装 peer `/32` 与授权 LAN 路由，不安装默认路由、不接管 DNS。TrollStore IPA 使用 synthetic entitlements 与 ad-hoc `codesign`，不使用 `ldid`；真机 entitlements 接受情况尚未验证。
 - 当前没有中心服务以外的自动发现，公钥通过手工交换；不要在不信任的网络中运行未配置 `--peer-key` 的服务。
 - 管理 API 只监听字面 loopback，非 loopback 地址在启动前拒绝；除健康检查外都要求随机 bearer token，写请求要求 CSRF 头和同源检查，不发送 CORS 头，静态 UI 带严格 CSP；token 保存在 0600 本地文件，不写入日志、HTML、URL 或 API。所有管理状态/API 不返回私钥、E2E/session key、载荷或认证头。
 - 身份文件只由 `--identity`/安装器在不存在时创建，管理 API 只读返回路径和公钥，没有覆盖身份的端点；配置保存使用严格 `config.Parse`（未知字段拒绝）、旧文件 `.bak`、同目录临时文件/fsync/0600/原子 rename，失败不修改旧文件；`wintun_dll` 是独立 settings，不污染节点 schema。
@@ -660,4 +666,4 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 私钥保存在 `--identity` 指定的本地文件中（权限 0600），管理 token 保存在 `--manage-token-file`/state 目录（0600），不要提交到版本库；日志不输出私钥、管理 token、E2E 会话密钥、TUN 明文或 relay 载荷。
 - Windows 上只关闭本进程创建的 Wintun 适配器和路由，不调用 `WintunDeleteDriver`，不影响其他程序创建的适配器。
 
-详见 [`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/PROTOCOL.md`](docs/PROTOCOL.md)、[`docs/WINTUN.md`](docs/WINTUN.md)、[`docs/ANDROID.md`](docs/ANDROID.md) 和 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
+详见 [`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/PROTOCOL.md`](docs/PROTOCOL.md)、[`docs/WINTUN.md`](docs/WINTUN.md)、[`docs/ANDROID.md`](docs/ANDROID.md)、[`docs/IOS.md`](docs/IOS.md) 和 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
