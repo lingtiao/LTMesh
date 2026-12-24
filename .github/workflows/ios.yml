@@ -1,0 +1,231 @@
+name: iOS TrollStore and enterprise build
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing_mode:
+        description: "trollstore (ad-hoc) or enterprise (user-supplied certificate)"
+        type: choice
+        options:
+          - trollstore
+          - enterprise
+        default: trollstore
+      version:
+        description: "IPA version (defaults to VERSION)"
+        type: string
+        default: "0.4.0"
+      runner:
+        description: "macOS runner label"
+        type: string
+        default: "macos-15-intel"
+      release_tag:
+        description: "Optional new release tag; leave empty for artifact only. Never use v0.4.0."
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Show Xcode, SDK and runner
+        run: |
+          echo "runner=${{ runner.os }} ${{ runner.arch }} ${{ runner.name }}"
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install Go iOS c-archive
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ios
+          GOARCH: arm64
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC=$(xcrun --sdk iphoneos -f clang)
+          export CC
+          export CGO_CFLAGS="-isysroot $SDK -arch arm64 -miphoneos-version-min=15.0"
+          export CGO_LDFLAGS="-isysroot $SDK -arch arm64 -miphoneos-version-min=15.0"
+          go build -buildmode=c-archive -trimpath -o ios/PacketTunnel/libltmeshcore.a ./ioslib
+          test -s ios/PacketTunnel/libltmeshcore.a
+          test -s ios/PacketTunnel/libltmeshcore.h
+          grep -q 'ltmesh_engine_new' ios/PacketTunnel/libltmeshcore.h
+          nm -gU ios/PacketTunnel/libltmeshcore.a | grep -E '(_|)ltmesh_engine_(new|start_with_fd|status_json|logs_json)'
+
+      - name: Install XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          cd ios
+          xcodegen generate
+          test -d ltmesh.xcodeproj
+
+      - name: Resolve version
+        run: |
+          if [ -z "${VERSION:-}" ]; then VERSION=$(tr -d '\r\n' < VERSION); fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+        env:
+          VERSION: ${{ inputs.version }}
+
+      - name: Build and ad-hoc sign TrollStore IPA
+        if: ${{ inputs.signing_mode == 'trollstore' }}
+        env:
+          APP_ENTITLEMENTS: App/App.entitlements
+          EXT_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/ltmesh.xcodeproj \
+            -scheme ltmesh \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            APP_PROFILE= \
+            EXT_PROFILE= \
+            APP_ENTITLEMENTS="$APP_ENTITLEMENTS" \
+            EXT_ENTITLEMENTS="$EXT_ENTITLEMENTS" \
+            MARKETING_VERSION="$VERSION" \
+            build
+          APP=ios/build/Build/Products/Release-iphoneos/ltmesh.app
+          test -d "$APP"
+          test -d "$APP/PlugIns/PacketTunnel.appex"
+          sh ios/scripts/sign_trollstore.sh "$APP" "$VERSION"
+          IPA="dist/ios/ltmesh-$VERSION-ios-trollstore.ipa"
+          test -s "$IPA"
+          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+
+      - name: Build enterprise-signed IPA
+        if: ${{ inputs.signing_mode == 'enterprise' }}
+        env:
+          P12_BASE64: ${{ secrets.IOS_ENTERPRISE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_ENTERPRISE_P12_PASSWORD }}
+          TEAM_ID: ${{ secrets.IOS_ENTERPRISE_TEAM_ID }}
+          APP_PROFILE_BASE64: ${{ secrets.IOS_ENTERPRISE_APP_PROFILE_BASE64 }}
+          EXT_PROFILE_BASE64: ${{ secrets.IOS_ENTERPRISE_EXT_PROFILE_BASE64 }}
+          SIGNING_IDENTITY: ${{ secrets.IOS_ENTERPRISE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          for value_name in P12_BASE64 P12_PASSWORD TEAM_ID APP_PROFILE_BASE64 EXT_PROFILE_BASE64; do
+            if [ -z "${!value_name:-}" ]; then
+              echo "::error::signing_mode=enterprise requires secret IOS_ENTERPRISE_${value_name}; refusing to fabricate an IPA"
+              exit 1
+            fi
+          done
+          if [ -z "${SIGNING_IDENTITY:-}" ]; then SIGNING_IDENTITY="Apple Distribution"; fi
+          KEYCHAIN="$RUNNER_TEMP/ltmesh-enterprise.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/ltmesh-enterprise.p12"
+          security import "$RUNNER_TEMP/ltmesh-enterprise.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -A
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          printf '%s' "$APP_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/ltmesh-app.mobileprovision"
+          printf '%s' "$EXT_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/ltmesh-ext.mobileprovision"
+          for mode in app ext; do
+            profile="$RUNNER_TEMP/ltmesh-$mode.mobileprovision"
+            plist="$RUNNER_TEMP/ltmesh-$mode-profile.plist"
+            security cms -D -i "$profile" > "$plist"
+            uuid=$(plutil -extract UUID raw "$plist")
+            name=$(plutil -extract Name raw "$plist")
+            cp "$profile" "$HOME/Library/MobileDevice/Provisioning Profiles/$uuid.mobileprovision"
+            plutil -extract Entitlements xml1 -o "$RUNNER_TEMP/ltmesh-$mode-entitlements.plist" "$plist"
+            python3 ios/scripts/check_profile.py "$plist"
+            if [ "$mode" = "app" ]; then APP_PROFILE_NAME="$name"; else EXT_PROFILE_NAME="$name"; fi
+          done
+          export APP_PROFILE_NAME EXT_PROFILE_NAME TEAM_ID SIGNING_IDENTITY
+          python3 - <<'PY'
+          import os, plistlib
+          from pathlib import Path
+          options = {
+              "method": "enterprise",
+              "signingStyle": "manual",
+              "teamID": os.environ["TEAM_ID"],
+              "compileBitcode": False,
+              "provisioningProfiles": {
+                  "com.ltmesh.ios": os.environ["APP_PROFILE_NAME"],
+                  "com.ltmesh.ios.tunnel": os.environ["EXT_PROFILE_NAME"],
+              },
+          }
+          Path("ios/build/ExportOptions.plist").write_bytes(plistlib.dumps(options))
+          PY
+          xcodebuild \
+            -project ios/ltmesh.xcodeproj \
+            -scheme ltmesh \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath ios/build/ltmesh.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            APP_PROFILE="$APP_PROFILE_NAME" \
+            EXT_PROFILE="$EXT_PROFILE_NAME" \
+            APP_ENTITLEMENTS="$RUNNER_TEMP/ltmesh-app-entitlements.plist" \
+            EXT_ENTITLEMENTS="$RUNNER_TEMP/ltmesh-ext-entitlements.plist" \
+            MARKETING_VERSION="$VERSION" \
+            archive
+          xcodebuild -exportArchive \
+            -archivePath ios/build/ltmesh.xcarchive \
+            -exportOptionsPlist ios/build/ExportOptions.plist \
+            -exportPath ios/build/enterprise
+          IPA=$(find ios/build/enterprise -maxdepth 1 -name '*.ipa' -print -quit)
+          test -s "$IPA"
+          mkdir -p dist/ios
+          OUT="dist/ios/ltmesh-$VERSION-ios-enterprise.ipa"
+          cp "$IPA" "$OUT"
+          shasum -a 256 "$OUT" | sed 's#dist/ios/##' > "$OUT.sha256"
+          echo "IPA_PATH=$OUT" >> "$GITHUB_ENV"
+
+      - name: Inspect IPA
+        run: |
+          set -euo pipefail
+          IPA="$IPA_PATH"
+          test -s "$IPA"
+          echo "IPA=$IPA"
+          shasum -a 256 "$IPA"
+          unzip -l "$IPA" | grep -E 'Payload/ltmesh.app/(ltmesh|Info.plist|PlugIns/PacketTunnel.appex/PacketTunnel)'
+          unzip -l "$IPA" | grep -E 'identity\.json|config\.json|management\.token|\.mobileprovision|\.p12|wintun|\.log$' && {
+            echo "::error::unexpected private/test file in IPA"
+            exit 1
+          } || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ltmesh-${{ env.VERSION }}-ios-${{ inputs.signing_mode }}
+          path: |
+            ${{ env.IPA_PATH }}
+            ${{ env.IPA_PATH }}.sha256
+          if-no-files-found: error
+
+      - name: Optional release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_TAG" = "v0.4.0" ]; then
+            echo "::error::refusing to overwrite the published v0.4.0 release"
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" "$IPA_PATH" "$IPA_PATH.sha256" \
+            --title "ltmesh $RELEASE_TAG" --notes "iOS build from $GITHUB_SHA" --target "$GITHUB_SHA"

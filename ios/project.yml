@@ -1,0 +1,95 @@
+name: ltmesh
+options:
+  bundleIdPrefix: com.ltmesh
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_BITCODE: NO
+targets:
+  ltmesh:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - App.entitlements
+      - path: Shared
+        excludes:
+          - Bridging-Header.h
+    dependencies:
+      - target: PacketTunnel
+        embed: true
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ltmesh.ios
+        PRODUCT_NAME: ltmesh
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: $(APP_ENTITLEMENTS)
+        DEVELOPMENT_TEAM: $(TEAM_ID)
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: $(APP_PROFILE)
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/PacketTunnel"
+          - "$(SRCROOT)/Shared"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "$(SRCROOT)/PacketTunnel/libltmeshcore.a"
+          - "-lresolv"
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PacketTunnel
+        excludes:
+          - Info.plist
+          - PacketTunnel.entitlements
+          - libltmeshcore.a
+          - libltmeshcore.h
+      - path: Shared
+        excludes:
+          - Bridging-Header.h
+    dependencies:
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ltmesh.ios.tunnel
+        PRODUCT_NAME: PacketTunnel
+        INFOPLIST_FILE: PacketTunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: $(EXT_ENTITLEMENTS)
+        DEVELOPMENT_TEAM: $(TEAM_ID)
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: $(EXT_PROFILE)
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/PacketTunnel"
+          - "$(SRCROOT)/Shared"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "$(SRCROOT)/PacketTunnel/libltmeshcore.a"
+          - "-lresolv"
+schemes:
+  ltmesh:
+    build:
+      targets:
+        ltmesh: all
+    run:
+      config: Debug
+    archive:
+      config: Release

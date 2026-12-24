@@ -10,3 +10,9 @@ wintun.dll
 /android/**/build/
 /android/app/libs/*.aar
 *.apk
+/ios/ltmesh.xcodeproj/
+/ios/build/
+/ios/PacketTunnel/libltmeshcore.a
+/ios/PacketTunnel/libltmeshcore.h
+*.ipa
+*.xcarchive

@@ -1,4 +1,4 @@
-//go:build android || (linux && androidtest)
+//go:build android || ios || (linux && androidtest) || (linux && iostest)
 
 package mesh
 

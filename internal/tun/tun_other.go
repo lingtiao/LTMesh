@@ -1,4 +1,4 @@
-//go:build !linux && !windows && !android && !androidtest
+//go:build !linux && !windows && !android && !androidtest && !ios
 
 package tun
 
