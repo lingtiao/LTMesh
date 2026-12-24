@@ -188,8 +188,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if result < 0 && errno != EAGAIN && errno != EWOULDBLOCK {
             stateLock.lock()
             packetsToCoreDrops += 1
+            let drops = packetsToCoreDrops
             stateLock.unlock()
-            NSLog("ltmesh: packet->core send failed: %@", String(cString: strerror(errno)))
+            NSLog("ltmesh: packet->core send failed drops=%llu: %@", drops, String(cString: strerror(errno)))
         }
     }
 
@@ -224,8 +225,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else if n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
             stateLock.lock()
             packetsToTunnelDrops += 1
+            let drops = packetsToTunnelDrops
             stateLock.unlock()
-            NSLog("ltmesh: core->packet read failed: %@", String(cString: strerror(errno)))
+            NSLog("ltmesh: core->packet read failed drops=%llu: %@", drops, String(cString: strerror(errno)))
         }
     }
 
@@ -271,11 +273,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         let request = String(data: messageData, encoding: .utf8) ?? "status"
         do {
-            let object: Any
+            var object: [String: Any]
             if request == "logs" {
                 object = ["entries": try core.logs(limit: 120)]
             } else {
                 object = try core.status()
+                stateLock.lock()
+                object["packets_to_core_drops"] = packetsToCoreDrops
+                object["packets_to_tunnel_drops"] = packetsToTunnelDrops
+                stateLock.unlock()
             }
             let data = try JSONSerialization.data(withJSONObject: object)
             completionHandler?(data)
