@@ -1,8 +1,8 @@
 # ltmesh
 
-`ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，目标平台为 Windows、Linux 和 OpenWrt。
+`ltmesh` 是一个独立实现的轻量 P2P 虚拟组网项目，目标平台为 Windows、Linux、OpenWrt 和 Android。
 
-当前仓库处于 **P4A 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由和 P3E 的本地管理/交付能力之上，增加 OpenWrt 24.10/25.12 网关与打包支持：24.10 使用 opkg `.ipk`，25.12 使用 apk-tools 未签名 `.apk`，由官方 OpenWrt SDK 生成；包内无 systemd，使用 procd、`/etc/ltmesh` 持久配置/身份/token 和 fw4/nftables 网关后端，管理 UI 仍只监听 loopback 并通过 SSH 隧道访问。桌面/服务器 Linux 继续使用 systemd + iptables 网关，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
+当前仓库处于 **P4B 阶段**：在 P0/P1 的 QUIC/TLS 固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer 组网、P3B 的自建网络控制面、P3C 的服务发布/发现/数据面 ACL、P3D/P3D.1 的 LAN 网关/子网路由、P3E 的本地管理/交付和 P4A 的 OpenWrt 24.10/25.12 网关与打包之上，增加 Android 客户端：Java/Gradle App、`VpnService` 前台服务、`VpnService.Builder.establish()` 的 TUN fd 适配，以及进程内的 Go 核心桥接（`mobile/androidbridge`）；Go 核心复用现有 identity/control/rendezvous/relay/p2p/tunnel/mesh/config/ACL，Android 只作客户端，不实现 LAN 网关。当前环境没有 Java/Android SDK/NDK/Gradle，因此未构建 APK；Go 侧 Android 适配和桥接可在 Linux 上用 `androidtest` tag 编译/测试，Go 的 Android 目标纯 Go 构建检查通过。桌面/服务器 Linux 继续使用 systemd + iptables 网关，OpenWrt 继续使用 procd + fw4/nftables，Windows 安装脚本和 Wintun 客户端行为保持不变。`ltmeshd --manage` 提供只监听 loopback 的本地 Web 管理 API 和内嵌静态 UI，管理节点状态/peer/服务/LAN 路由、配置、日志和核心启停；Linux 提供 systemd unit、root 安装脚本和发布 tar.gz，Windows 提供管理员安装/卸载脚本、开机 logon task 和发布 zip；版本由 `VERSION` 统一。安装包不包含身份、配置、日志、状态、测试 key 或 `wintun.dll`。默认仍然优先直连；直连失败时才使用 relay。账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、iOS、macOS、Windows 原生托盘/服务和自动升级仍不在当前阶段。项目不复用 Gullix、WireGuard 或其他上游源码；协议、身份、路由、加密和中继逻辑独立实现。
 
 ## 许可证与 Wintun 边界
 
@@ -15,7 +15,7 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - 如果未来要随产品一起分发 `wintun.dll`，必须由项目方先完成相关许可证评估或另行取得授权；本轮不做该判断，也不擅自更改本项目许可证。
 - 完整事实记录和放置方式见 [`docs/WINTUN.md`](docs/WINTUN.md)。
 
-## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A）
+## 当前范围（P0 + P1 + P2A + P2B + P3A + P3B + P3C + P3D + P3D.1 + P3E + P4A + P4B）
 
 - Ed25519 设备身份（公钥即节点身份）与 `--print-key`
 - 自签 Ed25519 证书，TLS 1.3 双向认证，公钥固定校验
@@ -42,8 +42,20 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - Linux 网关转发/NAT：按授权 peer、目标 LAN CIDR 和 `lan_interface` 安装有界 FORWARD/NAT 规则，按需启用 `ip_forward`，退出回滚/清理且不修改 WAN 默认路由；Windows 仅支持客户端 LAN 路由，网关功能明确未实现
 - P3E 管理界面与交付：`--manage` 本地管理 API/内嵌 Web UI（loopback + bearer token + CSRF/同源 + CSP）、安全配置保存/校验/备份/回滚、脱敏有界日志、核心启动/停止/重启、服务/路由/peer 状态；Linux systemd/tar.gz 安装脚本、Windows 管理员安装/卸载/开机任务；可重复发布构建与包内容检查
 - P4A OpenWrt 网关与打包：24.10 opkg `.ipk`、25.12 apk-tools `.apk`（未签名，官方 SDK 打包）；procd 服务、`/etc/ltmesh` 持久配置/身份/token、loopback 管理经 SSH 隧道；fw4 原生 UCI include 的 nftables forward/srcnat 网关后端（授权 peer → 显式 LAN CIDR、按需 NAT、peer 来源兜底 DROP、`ip_forward` 保存/恢复、fw4 reload 保留规则、崩溃/停止/卸载清理）；桌面 Linux 仍为 iptables 网关
+- P4B Android 客户端：`VpnService` 前台服务与通知、`VpnService.Builder.establish()` fd 适配、app 私有目录身份/配置（0600、禁止备份/外存）、Go 进程内核心桥接 `mobile/androidbridge`（control 获取/续租、`PrepareVPN` 路由/MTU、`StartWithFD`/Stop、状态/脱敏日志、公钥导出）、基本配置/状态界面；Android 只作客户端，不运行 `ltmeshd` 外部进程、不用 `/dev/net/tun` 或 `ip`、不接管 DNS/默认路由；APK 构建因当前环境缺少 Java/Android SDK/NDK/Gradle 而未执行
 
-当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘/服务、自动升级、macOS/Android/iPhone；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
+当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS/iPhone、macOS；Android 不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 不提供 LuCI 页面、UCI 配置生成器或服务端打包，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
+
+## 平台矩阵
+
+| 平台 | 客户端 | LAN 网关 | 实现/打包 | 当前验证 |
+|---|---|---|---|---|
+| Windows | 是（Wintun 客户端） | 否 | 管理员安装脚本 + logon task，zip | 单元测试/交叉编译通过；真实管理员 TUN 受环境限制 |
+| Linux（systemd） | 是 | 是（iptables） | systemd unit、tar.gz、iptables 网关 | netns/单元/race 回归通过 |
+| OpenWrt 24.10 / 25.12 | 是 | 是（fw4/nftables） | 官方 SDK `.ipk` / 未签名 `.apk`、procd | 24.10.8/25.12.7 x86_64 真 VM 通过 |
+| Android | 是（VpnService） | 否 | Java/Gradle App + gomobile AAR 桥接 | Go Android-tag 测试通过；APK/设备测试因无 Android 工具链未执行 |
+| iOS / iPhone | 后续（P4C） | 未定 | 需要 macOS/Xcode/NetworkExtension 工具链 | 本阶段未实现 |
+| macOS 桌面 | 不支持 | 不适用 | 不新增 macOS 支持 | 本阶段不实现 |
 
 ## 构建
 
@@ -77,6 +89,22 @@ sh scripts/build-openwrt.sh --sdk /path/to/openwrt-sdk-25.12.7 --version 25.12 -
 ```
 
 OpenWrt 的安装、procd、SSH 隧道、fw4 规则、升级/卸载和真实验证记录见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
+
+Android 客户端需要 Java 17、Android SDK platform 35、NDK、Gradle 8.9+ 和 gomobile（均为开发构建工具，不是运行时依赖）：
+
+```sh
+# 生成 AAR（app/libs/androidbridge.aar，不提交）
+gomobile bind -target=android -androidapi 24 -javapkg=com.ltmesh.android \
+  -o android/app/libs/androidbridge.aar ./mobile/androidbridge
+# 或使用完整构建脚本（缺少 Android 工具链时会明确失败，不伪造 APK）
+sh scripts/build-android.sh
+```
+
+Android 的 VpnService、配置/状态界面、架构、权限、生命周期和限制见 [`docs/ANDROID.md`](docs/ANDROID.md)。Go 侧 Android 适配可用 Linux 主机测试：
+
+```sh
+go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge
+```
 
 ## Windows 依赖：wintun.dll（用户自备）
 
@@ -421,7 +449,7 @@ Windows 管理员 PowerShell 中额外传入 `--wintun-dll`：
 - **Linux 安装**：发布 tar.gz 包含 Linux/amd64 二进制、systemd unit、`install.sh`/`uninstall.sh`、示例 config、README/LICENSE/部署文档。`sudo ./share/ltmesh/install.sh` 安装到 `/usr/bin`、`/etc/ltmesh`（配置/示例）、`/var/lib/ltmesh`（身份/token/settings/状态，0700）、`/lib/systemd/system/ltmesh.service`、`/usr/share/doc/ltmesh`；systemd 以 root 运行以创建 TUN 和 Linux 网关 iptables/ip_forward，日志走 journald。`--prefix DIR --no-systemd` 可用于隔离安装验证；`uninstall.sh` 默认保留配置/身份/状态，`--purge` 才会删除。也可不启用 systemd 直接用 `ltmeshd --manage` 或仅用 CLI 运行。
 - **Windows 安装**：发布 zip 包含 Windows/amd64 二进制、`install.ps1`/`uninstall.ps1`、示例 config 和文档。管理员 PowerShell 执行 `install.ps1` 安装到 `%ProgramFiles%\ltmesh`、配置目录 `%ProgramData%\ltmesh`、受限状态目录 `%ProgramData%\ltmesh\state`（Administrators/SYSTEM，含身份/token/settings/log）；创建 `ltmesh Management` 开机 logon task（最高权限）和 Start Menu URL 快捷方式。**不提供原生 Windows 服务或托盘**：本阶段用管理员 logon task 后台运行管理/核心，网页界面访问 loopback；退出任务或卸载前脚本会先请求 `/api/core/stop` 做 TUN/路由清理。Wintun DLL 不入库、不打包；用户在 UI settings 配置路径或安装时传 `-WintunDll`；TUN 仍需管理员权限。卸载默认保留配置/身份/状态，`-Purge` 删除。
 - **构建与包检查**：`sh scripts/build-release.sh` 读取根 `VERSION`，统一注入 `internal/version.Version`，构建 Linux/Windows 二进制并生成 `dist/ltmesh-<version>-linux-amd64.tar.gz` 和 `dist/ltmesh-<version>-windows-amd64.zip`；`scripts/check-release.py` 校验包内必需文件和禁止项（无 `wintun.dll`、无 `config.json`/identity/日志/token/state/测试文件、示例配置不含真实 64-hex key）。发布脚本不包含身份、测试 key、日志、状态或 Wintun DLL。
-- **安全边界与当前限制**：管理 API 只监听 loopback；token 只存在受限本地文件，不写日志；配置/身份/日志/状态权限受限；不修改 WAN 默认路由或用户防火墙（Linux 网关仍只操作自己命名的 LTM3D 链）；远程管理、账号体系、自动升级、GUI 原生托盘、Windows 服务、移动端、动态热更新和断线重连不在本阶段。P3D 的 Windows 网关 forwarding/NAT 未实现限制保持不变。
+- **安全边界与当前限制**：管理 API 只监听 loopback；token 只存在受限本地文件，不写日志；配置/身份/日志/状态权限受限；不修改 WAN 默认路由或用户防火墙（Linux 网关仍只操作自己命名的 LTM3D 链）；远程管理、账号体系、自动升级、GUI 原生托盘、Windows 服务、iOS/其他移动端（Android 客户端见 P4B）、动态热更新和断线重连不在本阶段。P3D 的 Windows 网关 forwarding/NAT 未实现限制保持不变。
 
 ## 手工直连（P0/P1 兼容模式）
 
@@ -586,6 +614,8 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - P4A OpenWrt 包验证通过：官方 24.10.8/25.12.7 x86_64 SDK 生成 `dist/openwrt/ltmesh-0.4.0-openwrt-24.10-amd64.ipk`（opkg `.ipk`，gzip tar）和 `ltmesh-0.4.0-openwrt-25.12-amd64.apk`（apk-tools ADB，未签名）；`scripts/check-openwrt-package.py` 检查必需文件/无真实 config/identity/token/日志/state/Wintun/64-hex 示例 key、ipk metadata/依赖/conffiles/scripts 和 apk metadata/依赖/scripts，均通过；24.10 还完成 r1→r2 真实 `opkg` 版本升级且 config/identity 不变。
 - P4A OpenWrt VM 验证通过（官方镜像 QEMU/KVM，隔离 user-net + hostfwd）：24.10.8 与 25.12.7 均完成真实安装（opkg/apk）、procd 启停/重启/崩溃 respawn、SSH 隧道管理 API/UI、control/relay 自动 IP/peer、服务 ACL、授权 peer 到 LAN 主机 ICMP/TCP/UDP（`masquerade=true`）、未授权 peer/未发布 CIDR/无默认路由拒绝、`fw4 reload` 保规则、停止/崩溃/卸载后 TUN/fw4/UCI/`ip_forward` 清理；首次启动自动创建 0600 identity/token，重启后 config/identity hash 不变；24.10 直接卸载和 25.12 `apk del` 的自定义 prerm 清理 UCI include 通过；25.12 完成 `apk add --allow-untrusted` 与 r1→r2 真实版本升级（配置/身份保留，升级后按 OpenWrt 升级语义重启服务）；包内无真实身份、配置、token、日志或测试 key。详见 [`docs/OPENWRT.md`](docs/OPENWRT.md)。
 - P4A 跨架构：`GOOS=linux GOARCH=arm64` 与 `GOARCH=arm GOARM=7` 的 `ltmeshd -tags openwrt` 静态交叉编译通过；未生成/实测 arm64/armv7 OpenWrt SDK/VM 包（需对应目标 SDK）。
+- P4B Go/Android 适配：`go test -tags androidtest ./internal/tun ./internal/mesh ./internal/gateway ./mobile/androidbridge` 通过；覆盖 fd 读写/非阻塞/Close、`VpnService` Builder 地址/MTU/路由校验（拒绝 `0.0.0.0/0`）、control lease/成员获取与保持连接、Start/Stop 清理、control 获取失败错误、配置原子保存/0600、日志/状态不含私钥；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。`go vet ./...`/`go test -count=1 ./...` 与 P0–P4A 回归保持通过。
+- P4B APK/设备验证阻塞：当前环境没有 Java/JDK、Android SDK、NDK、Gradle、adb、gomobile；`scripts/build-android.sh` 已实现但未运行成功，没有生成 APK；Android `VpnService` 权限/`establish()`/`onRevoke`/前台通知/真机或模拟器网络集成测试尚未执行，不能宣称 APK 已构建。
 - Windows 交叉编译、`GOOS=windows go vet ./...` 和 Windows 上的 e2e/relay/p2p/rendezvous/tunnel/identity/tun/wintun/control/gateway/manage/config/mesh/version 单元测试通过；Windows `ltmesh-relay` 和 `ltmesh-control` 在非管理员会话启动监听并输出公钥；Windows 非管理员可启动 `ltmeshd --manage` 的管理 API/UI（缺 config 时 core 不启动、start 返回 409），token 文件生成；Windows `ltmeshd` 控制模式非法配置在 TUN 之前失败，自动模式成功连接控制服务并取得 10.200.0.10 租约后，在 TUN 创建阶段明确报告缺少 Wintun DLL/管理员权限。
 - 当前开发环境（Windows BHF）是普通权限会话，无法创建 Wintun/真实 TUN 适配器，因此**尚未在本环境实机通过 Windows↔Linux 的 TUN ping/服务/LAN 路由/网关**；Windows 原生托盘/Windows Service 未实现，本阶段使用管理员 logon Scheduled Task。P1 的手工直连 Windows↔Linux TUN 基线此前已由项目方验证；本轮未重新执行该管理员级实机测试。详见 [`docs/WINTUN.md`](docs/WINTUN.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 - P3A 单元测试覆盖：配置解析/校验（重复 key/IP、本地同 key/IP、非法 IP、peer 上限、未知字段、时长、MTU、relay/force_relay 组合）、多 peer 路由查找与未知目的丢弃、A→B 不走 C、多 peer probe 允许集合、多 peer listener 按 TLS 公钥分派、共享 socket 反射候选直连、relay 单连接多会话和关闭隔离、并发 map/race 与 goroutine 清理。
@@ -615,6 +645,7 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 客户端只安装控制面/本地静态 peer 配置中授权的 LAN CIDR；不安装 `0.0.0.0/0`，不覆盖默认路由；未知目标丢弃，不广播、不默认发往任一 peer；路由变化（特别是撤销）会使运行中节点明确失败并清理，避免保留可用旧路由。
 - 网关 Linux 规则只针对授权 peer 虚拟 IP、目标 LAN CIDR、`lan_interface` 和本进程 TUN 生效；使用独立链/跳转、不 flush 用户规则、不修改默认路由；对已配置 peer 从 TUN 的未匹配转发做 DROP 兜底；`ip_forward` 只按需从 0 置 1 并在退出恢复；规则失败回滚、进程退出清理。
 - Windows 不支持 LAN 网关 IPv4 forwarding/NAT，配置 `lan_routes` 会在启动时明确失败；Windows 客户端仍可安装授权 LAN 路由并执行共享 ACL。
+- Android 客户端不使用 root、`ltmeshd` 外部进程、`/dev/net/tun` 或 `ip`；仅在用户通过 `VpnService.prepare` 授权后启动前台 VpnService。身份/配置位于 app 私有目录（0600，禁止备份/外存）；桥接只返回公钥、状态和脱敏有界日志，不提供私钥导出；Builder 只安装 peer `/32` 和授权 LAN 路由，不安装默认路由、不接管 DNS；Android 不实现 LAN 网关。
 - 当前没有中心服务以外的自动发现，公钥通过手工交换；不要在不信任的网络中运行未配置 `--peer-key` 的服务。
 - 管理 API 只监听字面 loopback，非 loopback 地址在启动前拒绝；除健康检查外都要求随机 bearer token，写请求要求 CSRF 头和同源检查，不发送 CORS 头，静态 UI 带严格 CSP；token 保存在 0600 本地文件，不写入日志、HTML、URL 或 API。所有管理状态/API 不返回私钥、E2E/session key、载荷或认证头。
 - 身份文件只由 `--identity`/安装器在不存在时创建，管理 API 只读返回路径和公钥，没有覆盖身份的端点；配置保存使用严格 `config.Parse`（未知字段拒绝）、旧文件 `.bak`、同目录临时文件/fsync/0600/原子 rename，失败不修改旧文件；`wintun_dll` 是独立 settings，不污染节点 schema。
@@ -623,4 +654,4 @@ Windows 单元测试覆盖 Wintun DLL 查找、配置校验、IP Helper 行构�
 - 私钥保存在 `--identity` 指定的本地文件中（权限 0600），管理 token 保存在 `--manage-token-file`/state 目录（0600），不要提交到版本库；日志不输出私钥、管理 token、E2E 会话密钥、TUN 明文或 relay 载荷。
 - Windows 上只关闭本进程创建的 Wintun 适配器和路由，不调用 `WintunDeleteDriver`，不影响其他程序创建的适配器。
 
-详见 [`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/PROTOCOL.md`](docs/PROTOCOL.md) 和 [`docs/WINTUN.md`](docs/WINTUN.md)。
+详见 [`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/PROTOCOL.md`](docs/PROTOCOL.md)、[`docs/WINTUN.md`](docs/WINTUN.md)、[`docs/ANDROID.md`](docs/ANDROID.md) 和 [`docs/OPENWRT.md`](docs/OPENWRT.md)。

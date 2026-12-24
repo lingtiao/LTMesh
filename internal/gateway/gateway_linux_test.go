@@ -1,4 +1,4 @@
-//go:build linux && !openwrt
+//go:build linux && !openwrt && !android && !androidtest
 
 package gateway
 

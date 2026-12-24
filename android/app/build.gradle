@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ltmesh.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.ltmesh.android'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '0.4.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        debug {}
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    // Generated with scripts/build-android.sh (gomobile bind), not committed.
+    implementation files('libs/androidbridge.aar')
+}

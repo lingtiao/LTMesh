@@ -5,3 +5,8 @@ wintun.dll
 *.identity
 /identity*.json
 /*.log
+/android/local.properties
+/android/.gradle/
+/android/**/build/
+/android/app/libs/*.aar
+*.apk

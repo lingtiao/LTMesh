@@ -40,7 +40,13 @@ library packages plus `os/exec` for the OpenWrt fw4/nftables gateway backend;
 the OpenWrt package is built with the official OpenWrt SDK and invokes
 external system tools (`fw4`, `nft`, `uci`, `procd`, `opkg`/`apk`, `ip`),
 which are not bundled. No OpenWrt SDK, firewall, or APK tool source is
-included in the repository. No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
+included in the repository. P4B adds no Go module dependency. The Android app uses the Android SDK APIs
+(Java) and is built with Gradle and the `gomobile` development tool; neither
+the Android SDK, Gradle, `gomobile`, nor generated AAR is bundled in this
+repository. The generated Android AAR contains ltmesh's Go code and no
+third-party runtime library beyond the existing Go dependencies. No GPL/AGPL
+dependency is added.
+No new module dependencies, third-party UI framework, CGO library, GPL/AGPL
 dependency, or Wintun component is included. Packaging scripts invoke only
 system tools (`go`, `tar`, `zip`, `python3`, `systemd`, PowerShell/icacls on
 Windows, and the official OpenWrt SDK on the build host), which are not bundled.

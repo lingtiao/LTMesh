@@ -1,8 +1,8 @@
-# ltmesh 设计（P0/P1/P2A/P2B/P3A/P3B/P3C/P3D/P3D.1/P3E/P4A）
+# ltmesh 设计（P0/P1/P2A/P2B/P3A/P3B/P3C/P3D/P3D.1/P3E/P4A/P4B）
 
 ## 1. 目标
 
-做一个独立实现的 P2P 组网：设备间优先直接建立加密链路，把原始 IP 包送入虚拟网卡，让上层应用像在同一局域网/虚拟网络中一样通信。P3D 在 P0/P1 的固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer、P3B 的自建控制面/自动虚拟 IP/peer 同步和 P3C 的服务发布/数据面 ACL 基础上，加入 LAN 网关和子网路由：网关显式发布 LAN CIDR 并授权 peer，控制面同步路由元数据；客户端安装授权 LAN CIDR 到 TUN；Linux 网关按 peer/CIDR/接口转发并按路由启用定向 NAT。P3E 在此基础上提供本地 Web 管理界面、loopback 管理 API、systemd/logon-task 后台运行和可重复安装包，让用户不再必须手写全部核心命令行；管理核心仍复用现有 mesh/control/relay/rendezvous/gateway 包。P4A 为 OpenWrt 24.10/25.12 增加 procd 服务和 fw4/nftables 网闭关后端（官方 SDK 打包 `.ipk`/`.apk`），保留桌面 Linux iptables 后端和 Windows 行为。
+做一个独立实现的 P2P 组网：设备间优先直接建立加密链路，把原始 IP 包送入虚拟网卡，让上层应用像在同一局域网/虚拟网络中一样通信。P3D 在 P0/P1 的固定公钥直连、Linux/Windows TUN、P2A 的 rendezvous/UDP 打洞、P2B 的自建认证 relay/E2E 回退、P3A 的单 TUN 多 peer、P3B 的自建控制面/自动虚拟 IP/peer 同步和 P3C 的服务发布/数据面 ACL 基础上，加入 LAN 网关和子网路由：网关显式发布 LAN CIDR 并授权 peer，控制面同步路由元数据；客户端安装授权 LAN CIDR 到 TUN；Linux 网关按 peer/CIDR/接口转发并按路由启用定向 NAT。P3E 在此基础上提供本地 Web 管理界面、loopback 管理 API、systemd/logon-task 后台运行和可重复安装包，让用户不再必须手写全部核心命令行；管理核心仍复用现有 mesh/control/relay/rendezvous/gateway 包。P4A 为 OpenWrt 24.10/25.12 增加 procd 服务和 fw4/nftables 网关后端（官方 SDK 打包 `.ipk`/`.apk`），保留桌面 Linux iptables 后端和 Windows 行为。P4B 为 Android 增加进程内 Go 核心桥接、VpnService fd TUN 适配和前台服务/配置状态 App；Android 只作客户端。
 
 ```text
 节点启动
@@ -14,7 +14,7 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
   └── A(10.200.0.10/32) ── C(10.200.0.12/32)  relay（可 force_relay）
 ```
 
-每个 peer 独立选择直连或 relay；一个 peer 失败、断开或发送阻塞不会取消其他 peer。控制服务只做 IPAM、成员授权、peer 配置同步、服务元数据和 LAN 路由元数据登记/发现，不转发 TUN/relay/LAN 数据。单用户 `ltmeshd` 进程只加入一个网络，服务端可管理多个网络并隔离。P3D/P3E 仍不实现账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、移动端、Windows 原生托盘和服务、自动升级；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现。默认仍然优先直连；relay 只在直连失败或显式强制时使用。
+每个 peer 独立选择直连或 relay；一个 peer 失败、断开或发送阻塞不会取消其他 peer。控制服务只做 IPAM、成员授权、peer 配置同步、服务元数据和 LAN 路由元数据登记/发现，不转发 TUN/relay/LAN 数据。单用户 `ltmeshd` 进程只加入一个网络，服务端可管理多个网络并隔离。P3D/P3E 仍不实现账号、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘和服务、自动升级；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现。默认仍然优先直连；relay 只在直连失败或显式强制时使用。Android 在 P4B 仅实现客户端，详见第 18 节。
 
 ## 2. 身份与信任
 
@@ -245,9 +245,10 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
 - **Linux P3D/P3D.1**：`demo-gateway-netns.sh` 在网关 B 的独立 LAN 接口 `lan0` 上发布 `192.168.2.0/24`，真实 LAN 主机有 `.50/.51` 两个地址；A（直连）和 C（relay）授权后 TCP/UDP/ICMP 访问成功；未发布 LAN、默认路由/公网目标被拒绝；撤销阶段确定性让 C 在 B 重新发布前先启动并完成路由同步，控制服务确认 B 旧连接断开后 C 无旧路由，B 重连发布仅允许 A 的新列表后 A 获得路由、C 不得路由，C 强制路由仍被网关 ACL 拒绝；控制面停止后静态模式 A 通过本地 peer `lan_routes` 在 `masquerade=false` 下访问 LAN，C 本地路由仍被网关 ACL 拒绝；网关启动把 `ip_forward` 0→1，退出恢复 0，规则链/跳转清理，客户端 TUN 清理；进程/netns/LAN 服务无残留。控制面单元测试验证 active 路由绑定当前连接、断开立即不可见、重连未发布不可见、控制重启后旧持久化 metadata 不返回、旧连接关闭不清除新发布、旧连接发布 `stale_connection`、新 allowed_peers 覆盖、持久化 state 不存 active。
 - **Linux P3E**：`demo-manage-netns.sh` 在隔离 netns 启动 control/rendezvous/relay、`ltmeshd --manage` 与 peer；验证 manager 非 loopback 地址拒绝、0600 token/identity/config/log、loopback API 无 token 401、缺 CSRF/跨源 403、无 CORS、内嵌 UI、status 的 lease/peer/LAN route、日志脱敏/限额、配置严格校验/保存/备份、API 停止后真实 TUN/iptables/ip_forward 清理、API 启动/重启重新安装、manager 退出清理；token/identity/log/config 权限和临时状态清理。重复运行稳定。
 - **P3E 管理单元/发布验证**：loopback/认证/CSRF/CORS、配置未知字段/原子替换/备份/回滚、identity 不变、status 与 fake core、核心启停/重启、settings 持久化、日志脱敏/过滤/轮转；`scripts/build-release.sh` 生成并检查 Linux tar.gz 与 Windows zip（无 DLL/真实 config/identity/日志/token/state/测试文件/真实 64-hex 示例 key）；`--prefix` 安装/默认 uninstall 保留配置/身份/`--purge` 删除验证；systemd unit 语法 verify；Windows install.ps1 非管理员权限错误、管理 API（无 TUN）在普通用户会话可启动/读取状态。
-- **Windows 10/11 amd64**：P1 Wintun TUN 保持；P2B/P3A/P3B/P3C/P3D/P3E 的 e2e/relay/p2p/rendezvous/tunnel/control/gateway/manage/identity/tun/wintun/config/mesh/version 单元测试在 Windows 上通过；Windows `ltmesh-relay`/`ltmesh-control` 可在非管理员会话启动；Windows `ltmeshd --manage` 可在非管理员会话提供 loopback 管理 API/UI（无配置时不启动核心），核心 TUN 仍需要管理员和 Wintun DLL；Windows `ltmeshd` 自动模式可连接控制服务并取得虚拟 IP，随后在 TUN 创建阶段因缺少用户提供的 Wintun DLL/管理员权限明确失败。Windows 客户端 LAN 前缀路由行构造和网关显式未实现检查通过；真实 Windows↔Linux 单 peer、多 peer、自动 IP、服务授权或 LAN 路由/网关 TUN 联调需要管理员权限，当前开发会话未执行。Windows 原生 Service/托盘未实现，发布包使用管理员 logon Scheduled Task。
+- Windows 10/11 amd64：P1 Wintun TUN 保持；P2B/P3A/P3B/P3C/P3D/P3E 的 e2e/relay/p2p/rendezvous/tunnel/control/gateway/manage/identity/tun/wintun/config/mesh/version 单元测试在 Windows 上通过；Windows `ltmesh-relay`/`ltmesh-control` 可在非管理员会话启动；Windows `ltmeshd --manage` 可在非管理员会话提供 loopback 管理 API/UI（无配置时不启动核心），核心 TUN 仍需要管理员和 Wintun DLL；Windows `ltmeshd` 自动模式可连接控制服务并取得虚拟 IP，随后在 TUN 创建阶段因缺少用户提供的 Wintun DLL/管理员权限明确失败。Windows 客户端 LAN 前缀路由行构造和网关显式未实现检查通过；真实 Windows↔Linux 单 peer、多 peer、自动 IP、服务授权或 LAN 路由/网关 TUN 联调需要管理员权限，当前开发会话未执行。Windows 原生 Service/托盘未实现，发布包使用管理员 logon Scheduled Task。
+- **Android（P4B）**：当前开发环境无 Java/JDK、Android SDK/NDK、Gradle、adb、gomobile；未构建 APK、未运行 Android 模拟器/真机测试。Linux 上 `-tags androidtest` 的 Go 测试覆盖 Android fd 适配、VpnService Builder 参数/路由、control acquire/start/stop、失败清理、配置/身份权限和日志脱敏；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。Android 设备上的 VPN 权限、`establish()` null、`onRevoke`、通知、前台服务、网络切换以及直连/relay/LAN 客户端集成仍待有工具链环境补验。
 - **双侧 NAT**：Linux MASQUERADE 是端口受限 NAT；P2A 诊断脚本预期失败，P2B/P3A relay 回退/强制脚本通过。
-- macOS、iOS、Android 不在当前阶段。
+- macOS、iOS 不在当前阶段；Android 为 P4B 客户端（见第 18 节）。
 
 ## 14. 后续路线
 
@@ -289,7 +290,7 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
   - Windows 不实现原生 Windows Service/托盘；zip 中 `install.ps1` 在管理员 PowerShell 下安装到 Program Files、受限 ProgramData state/log/identity/token，并注册最高权限的 logon Scheduled Task 运行 `ltmeshd --manage`，创建 Start Menu URL。卸载脚本先调用本地 `/api/core/stop` 做 TUN/路由清理，再停止任务/进程；`-Purge` 删除用户配置/状态。Wintun DLL 不打包，由用户提供并可在 UI settings 或安装参数配置；TUN 仍需管理员权限。
 - **发布**：根 `VERSION` 是唯一版本来源，构建时通过 `-ldflags -X ltmesh/internal/version.Version=...` 注入，`internal/version` 单测校验与 VERSION 一致；`scripts/build-release.sh` 使用 `CGO_ENABLED=0`、`-trimpath -buildvcs=false` 构建 Linux/Windows/amd64，生成 tar.gz/zip；`scripts/check-release.py` 检查必需文件、顶层路径和禁止项（DLL、真实 config/identity、日志/token/state/测试文件、示例配置中的 64-hex key）。包不含身份、配置、日志、状态或 Wintun DLL。
 - **验证**：Linux `demo-manage-netns.sh` 在隔离 netns 启动控制/rendezvous/relay、manager 和 peer，验证 loopback API/token/CSRF/Origin、内嵌 UI、status 与 peer/lease/LAN route、日志脱敏/限额、配置校验/原子保存/备份、API 停止/启动/重启后真实 TUN/iptables/ip_forward 清理与重装、manager 退出清理和 token/identity/log 0600 权限；单元测试覆盖 loopback 拒绝、认证/CSRF/CORS、配置 unknown-field/备份/回滚、identity 不变、status 与 fake core、settings 持久化、日志脱敏/过滤/轮转。发布脚本生成并检查 Linux tar.gz 和 Windows zip；Windows 单元测试覆盖 manage 及全部旧包，真实管理员 TUN/Wintun 实机受当前非管理员环境阻塞。
-- **限制**：不做远程/公网管理、账号体系、云托管、自动升级、Windows Service/托盘、移动端；不做动态热更新/断线重连；管理核心目前只运行一个节点配置，不提供控制面/relay/rendezvous 服务端的管理；核心配置变化需保存后手动重启核心。P3D Windows 网关 forwarding/NAT 未实现限制保持。
+- **限制**：不做远程/公网管理、账号体系、云托管、自动升级、Windows Service/托盘、iOS/其他移动端（Android 客户端见 P4B）；不做动态热更新/断线重连；管理核心目前只运行一个节点配置，不提供控制面/relay/rendezvous 服务端的管理；核心配置变化需保存后手动重启核心。P3D Windows 网关 forwarding/NAT 未实现限制保持。
 
 ## 17. OpenWrt 网关与打包（P4A）
 
@@ -301,3 +302,14 @@ ltmesh-control：成员授权 / 虚拟 IP 租约 / peer 配置同步
 - **打包**：`scripts/build-openwrt.sh` 用 Go 1.27 以 `-tags openwrt` 构建静态二进制，再交给官方 24.10/25.12 SDK 的 `ipkg-build`/`apk mkpkg` 生成包和 metadata/scripts/conffiles；不手工伪造 ipk/apk。版本来自根 `VERSION`，包版本 `0.4.0-r1`（支持 `--release` 做升级验证）。24.10 输出 gzip-tar `.ipk`（debian-binary/control.tar.gz/data.tar.gz），25.12 输出 ADB `.apk`（未签名，`apk add --allow-untrusted` 或管理员自签）；依赖 `kmod-tun`、`ip-full`、`firewall4`、`nftables-json`、`uci`。`scripts/check-openwrt-package.py` 检查必需文件、禁止的真实配置/身份/token/日志/Wintun/状态/64-hex 示例 key、ipk 格式/依赖/conffiles/脚本和 apk metadata/依赖/脚本。
 - **验证**：真实 OpenWrt 24.10.8/25.12.7 x86_64 KVM VM（独立 QEMU user-net，官方镜像）验证安装/依赖/升级重装/uninstall、procd 启停/重启/崩溃 respawn、身份自动创建与配置/身份持久化、SSH 隧道管理 API/UI、control/relay 自动 IP/peer、服务 ACL、授权 peer 访问 LAN（ICMP/TCP/UDP）、未授权 peer/未发布 CIDR/无默认路由、masquerade=true、`fw4 reload` 保规则、停止/崩溃/卸载后的 TUN/路由/规则/UCI/`ip_forward` 清理。arm64/armv7 仅做 Go 静态交叉编译验证；未构建/运行对应目标 SDK/VM 包。桌面 Linux iptables/Windows 回归继续通过，未改动 P0–P3E 协议/wire format/安全边界。
 - **未实现/边界**：不提供 LuCI、UCI 配置生成器、OpenWrt 服务端包、签名 apk、默认 WAN 出口、Windows LAN 网关、动态热更新/断线重连、跨节点路由；OpenWrt 网关依赖真实 LAN 接口持久配置，包不会自动创建/配置 LAN/WAN、UCI 网络或路由。
+
+## 18. Android 客户端（P4B）
+
+- **边界/构建**：Android 只作客户端。Android-specific 文件使用 build tag `android || (linux && androidtest)`；桌面 Linux/Windows/OpenWrt 构建不受影响。Android 编译时不包含 `tun_linux.go`/`gateway_linux.go`/Windows 实现，gateway Android 后端明确拒绝 `lan_interface`/`lan_routes`。Go 桥接包 `mobile/androidbridge` 公开最小 API；Android App 使用 Java/Gradle，不启动 `ltmeshd` 外部进程，不使用 `/dev/net/tun` 或 `ip`。
+- **TUN/fd 适配**：`internal/tun/android_tun.go` 的 `OpenAndroidFD(fd, mtu)` 包装 `VpnService.Builder.establish()` 返回的 packet TUN fd；Go 设置为非阻塞并只用 read/write/poll/close，Close 幂等。`internal/tun/tun_fd.go` 的 Linux 测试 fd 适配用于 socketpair 单测。`mesh.RunWithTUN`/`PrepareAndroidTUN` 复用现有 `Node`、路由表、服务 ACL、peer/relay/tunnel/control 逻辑，仅把 TUN 来源替换为调用方传入的 `tun.Device`；`PrepareAndroidTUN` 只返回 virtual IP、MTU、peer `/32` 与授权 LAN CIDR，拒绝网关字段。
+- **VpnService.Builder**：App 设置 session、`setMtu(1200)`、`addAddress(virtualIP, 32)`，为每个 peer `/32` 和授权 LAN CIDR 添加 `addRoute`；不添加 `0.0.0.0/0`，不接管 DNS。`establish()` 返回 null（权限未授予/其他 VPN 占用/失败）时停止核心并清理；`VpnService.prepare` 权限未获准时不启动服务。fd 通过 `detachFd()` 转移给 Go，Go 在错误/Stop 时关闭，Java 不重复关闭。
+- **Go 桥接**：`Engine` 加载/创建 app 私有身份（0600），`SaveConfig` 严格校验、拒绝 Android 网关字段并原子写 0600；`ValidateConfig`/`LoadConfig`/`ExportPublicKey` 只暴露安全信息；`StatusJSON`/`LogsJSON` 返回公钥/交换状态和 `manage.LogRing` 脱敏有界日志。`controlAcquireConfig` 连接 control、获取 lease/members、发布/同步服务和路由并保留 control 连接；`StartWithFD` 在该连接上运行续租循环（失败/IP 改变/路由变化取消核心），`Stop` 取消核心、control、socket/fd 并等待清理。静态配置不建立 control 连接。生产桥接没有私有密钥读取/导出接口。
+- **生命周期**：`LtmeshVpnService` 是前台 `VpnService`（`FOREGROUND_SERVICE_SPECIAL_USE`），通知显示 Connecting/Connected/Stopping/Error 并含 Stop action；`START_NOT_STICKY`。Activity 只做配置/状态/日志/权限/连接按钮；Activity 旋转/销毁不停止 service；用户显式 Stop 或系统 `onRevoke()` 会取消核心、关闭 fd、停止通知/service。进程被杀/强停后不静默重连；网络切换/lease/control 失败时 monitor 检出并清理，需用户重新连接（无自动重连）。一次只允许一个活动 VPN 会话；服务检查 Go state，系统另一 VPN 占用由 prepare/establish 失败路径处理。
+- **安全/存储**：身份 `filesDir/identity.json`、配置 `filesDir/config.json` 均在 app 私有目录且 0600；`allowBackup=false`/`fullBackupContent=false`；无外存/root/shell；仅公钥可显示/复制；日志在输出前脱敏私钥、token/session/e2e key 等；无默认路由/WAN 出口、无 DNS 代理；Android 无 LAN 网关。gomobile AAR 为生成物不提交，APK 构建工具链不在本环境时不会伪造 APK。
+- **验证/阻塞**：Linux `-tags androidtest` 覆盖 fd 读写/非阻塞/Close、Builder 地址/MTU/peer+LAN 路由/拒绝默认路由、control acquire/保留连接/Start/Stop 清理、control 获取失败、配置 0600、私钥不入日志/状态；`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./mobile/androidbridge` 通过。当前环境无 Java/JDK、Android SDK/NDK、Gradle、adb、gomobile，因此未生成 APK、未运行 Android instrumentation/真机/模拟器测试；真实 VpnService 权限/`establish()` null/`onRevoke`/通知/网络切换/直连或 relay 集成必须在有工具链的设备上补验。
+- **限制**：不做 iOS/macOS、Android LAN 网关、账号/云托管、自动更新、自动重连、服务 owner 管理 UI、精细流量统计、DNS 接管；Android 只安装显式 peer/LAN 路由；真实 APK 构建和 Android 设备验证仍是待完成阻塞项。
