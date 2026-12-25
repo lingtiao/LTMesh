@@ -159,10 +159,12 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 - Android 进程死亡/强制停止后不保留 VPN 会话；只有 Service 存活期间保持连接。P4B.1 已在 Android 14 模拟器验证 `onRevoke`/通知权限/通知 Stop/UI Disconnect/旋转；真实设备/OEM、`establish()` 返回 null、VPN 被其他应用占用时的失败路径、网络切换和 Android 直连路径仍需补验。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据。
 - gomobile 生成的 Java 名称按 gomobile 当前规则（类 `Androidbridge`、方法首字母小写）；若工具版本变化，用 `scripts/build-android.sh` 重新生成 AAR 并以生成的 API 为准，不手改生成类。
 
-## 8. P5B 一键入网（代码已加入，构建/验收待执行）
+## 8. P5B 一键入网（Android 已在本地模拟器验证；iOS 仍待构建/真机验收）
 
 - `AndroidManifest.xml` 增加 `ltmesh://join` VIEW/BROWSABLE intent filter；`MainActivity` 处理冷启动/`onNewIntent`，解析 `ltmesh://join?profile=...`，生成控制模式配置并保留本地身份。
 - 客户端 `invite` 字段贯穿配置校验/保存；`mobile/androidbridge` 在配置含 `invite` 时先调用 control `Join`，已存在成员时由服务端按成员返回且不消耗邀请。
 - 导入后自动保存配置并请求 `VpnService` 授权；仍需要用户系统 VPN/通知授权弹窗。邀请 token 只保存在 app 私有配置/内存，不写日志，不在表单中显示。
-- 本阶段只完成 Go 侧测试与源码接入；Android SDK/JDK 环境本轮未重建，未生成新 APK，也未在模拟器/真机执行一键入网验收。不得将源码接入声明为 Android 真机通过。
-- P5.1 修订：导入不再隐式强制 relay；`force_relay` 仅当 profile 显式设置时生效。重连优先 control `Acquire`，仅 unauthorized 时回退 `Join`。Android 工具链/SDK 本轮缺失，构建和模拟器/真机验收仍为阻塞项。
+- P5.1 修订：导入不再隐式强制 relay；`force_relay` 仅当 profile 显式设置时生效。重连优先 control `Acquire`，仅 unauthorized 时回退 `Join`。Android 本机工具链和 APK 已重建，一键入网已在 Windows 10（19045）的 Android 14（API 34）x86_64 模拟器验证。
+- 2026-12-25 本机 Android 验收：安装 AEHD 2.2 后启动 emulator 37.3.10 AVD `ltmeshwin`；使用 JDK 17.0.21.1、cmdline-tools 12.0、platform 35、build-tools 35.0.0、NDK 27.0.12077973、Gradle 8.9 和 gomobile 构建 debug APK（SHA-256 `7146c83895c16eec0502fc659c6add3beb1d43d321d1948d050dce0504264244`）。清空 app 数据后通过 `ltmesh://join` deep link 导入邀请；管理员未手工添加客户端公钥，客户端自动 Join 为动态成员并取得 `10.200.0.11`，`VpnService` 建立 `tun0`，状态为 `phase: connected`，peer `linux-peer 10.200.0.10 connected path=relay`；Android 对 10.200.0.10 连续 ping 3/3 成功（约 176 ms），随后进程强停观察到 `tun0` 移除、VPN 断开。
+- 本次验收使用 `appops set com.ltmesh.android ACTIVATE_VPN allow` 预授权，未在本轮重新点击系统 VPN/通知授权弹窗；P4B.1 已覆盖首次弹出/拒绝路径。UI Disconnect 在本轮一键入网链路中未重新点击，清理验证使用进程强停；P4B.1 已验证 UI Disconnect。真实 Android 设备/OEM、Android 直连、网络切换、客户端使用的 LAN 网关路由仍未验证。iOS 构建与真机一键入网、OpenWrt 包/LuCI VM 仍待验收。
+- fca5df4 修复：`ApplyLease`/`ApplyRoutes` 生成静态有效配置时清除 `invite`，避免 `control` 字段已清空但 `invite` 仍触发 control 模式校验；否则一键加入后会出现 `validate control-synced config: control is required when control-mode fields are set`。
