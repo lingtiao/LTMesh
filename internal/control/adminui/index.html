@@ -8,62 +8,76 @@
   <link rel="stylesheet" href="/admin.css">
 </head>
 <body>
-  <header>
-    <h1>ltmesh control admin</h1>
-    <span id="status-line">not connected</span>
-  </header>
+  <header><div class="bar">
+    <h1><svg class="mark" aria-hidden="true" viewBox="0 0 32 32"><path d="M7 10L23 6 25 22 10 26Z M7 10L25 22"/><circle cx="7" cy="10" r="3"/><circle cx="23" cy="6" r="3"/><circle cx="25" cy="22" r="3"/><circle cx="10" cy="26" r="3"/></svg> ltmesh <span>Control</span></h1>
+    <span id="status-line"></span>
+  </div></header>
   <main>
     <section id="login" class="card">
-      <h2>Admin token</h2>
-      <p class="hint">The admin token is separate from the node manage token and invitations. It is kept in this browser tab only.</p>
-      <input id="token" type="password" autocomplete="off" placeholder="control admin token">
+      <h2>Open control admin</h2>
+      <p>Use the admin token, not a node token or invitation. It stays in this browser tab.</p>
+      <label>Admin token<input id="token" type="password" autocomplete="off"></label>
       <button id="login-btn">Open admin</button>
-      <p id="login-error" class="error"></p>
+      <p id="login-error" role="alert"></p>
     </section>
-    <section id="app" hidden>
-      <section class="card">
-        <h2>Control service</h2>
-        <div id="advertised"></div>
-        <button id="refresh-btn">Refresh</button>
+    <div id="app" hidden>
+      <div class="bar">
+        <nav aria-label="Control"><a href="#overview">Overview</a><a href="#directory">Networks</a></nav>
+        <button id="refresh-btn" class="secondary">Refresh</button>
+      </div>
+      <div role="alert" id="error" hidden><span></span> <button class="secondary" id="retry">Reload data</button></div>
+      <section id="overview" aria-label="Overview">
+        <div class="stats" id="stats"></div>
+        <section class="card">
+          <div class="bar"><h2>Advertised endpoints</h2><small>Read only</small></div>
+          <dl id="advertised"></dl>
+        </section>
       </section>
-      <section class="card">
-        <h2>Networks</h2>
-        <div id="networks"></div>
+      <section class="card" id="directory">
+        <div class="bar"><h2>Networks</h2><input id="filter" type="search" aria-label="Filter networks" placeholder="Find by name, ID or CIDR"></div>
+        <div class="scroll" id="networks"></div>
       </section>
       <section id="network-detail" class="card" hidden>
-        <h2 id="network-title"></h2>
-        <div id="network-summary"></div>
-        <h3>Members</h3>
-        <div id="members"></div>
-        <form id="add-member-form">
-          <input id="member-name" placeholder="member name (optional)" maxlength="64">
-          <input id="member-key" placeholder="64-hex public key" required>
-          <button type="submit">Add / restore member</button>
-        </form>
-        <h3>Revoked public keys</h3>
-        <pre id="revoked"></pre>
-        <h3>Invites</h3>
-        <form id="invite-form">
-          <input id="invite-name" placeholder="optional member name" maxlength="64">
-          <input id="invite-ttl" type="number" min="1" max="10080" value="60" title="TTL minutes">
-          <span class="unit">minutes</span>
-          <input id="invite-uses" type="number" min="1" max="100" value="1" title="Maximum uses">
-          <span class="unit">uses</span>
-          <button type="submit">Create invite</button>
-        </form>
-        <div id="invite-created" hidden>
-          <p class="success">Invite created. The link and QR are shown once; the token is not stored in lists.</p>
-          <p id="invite-link"></p>
-          <button id="copy-link">Copy link</button>
-          <img id="invite-qr" alt="Invite QR" width="240" height="240">
-        </div>
-        <div id="invites"></div>
+        <h2 id="network-title" tabindex="-1"></h2>
+        <p id="network-summary"></p>
+        <nav aria-label="Network details" id="tabs">
+          <button data-page="members">Members</button><button data-page="invites">Invites</button>
+          <button data-page="leases">Leases</button><button data-page="services">Services</button>
+          <button data-page="routes">LAN routes</button><button data-page="joins">Join history</button>
+        </nav>
+        <section data-panel="members">
+          <div class="scroll" id="members"></div>
+          <form id="add-member-form">
+            <label>Name (optional)<input id="member-name" maxlength="64"></label>
+            <label>Public key<input id="member-key" required pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters"></label>
+            <button type="submit">Add / restore member</button>
+          </form>
+          <details><summary>Revoked public keys</summary><pre id="revoked"></pre></details>
+        </section>
+        <section data-panel="invites" hidden>
+          <form id="invite-form">
+            <label>Name (optional)<input id="invite-name" maxlength="64"></label>
+            <label>Lifetime (minutes)<input id="invite-ttl" type="number" min="1" max="10080" value="60" required></label>
+            <label>Maximum uses<input id="invite-uses" type="number" min="1" max="100" value="1" required></label>
+            <button type="submit">Create invite</button>
+          </form>
+          <div class="scroll" id="invites"></div>
+        </section>
+        <div class="scroll" data-panel="leases" id="leases" hidden></div>
+        <div class="scroll" data-panel="services" id="services" hidden></div>
+        <div class="scroll" data-panel="routes" id="routes" hidden></div>
+        <div class="scroll" data-panel="joins" id="joins" hidden></div>
       </section>
-      <section class="card">
-        <h2>Services and LAN routes</h2>
-        <pre id="services"></pre>
-      </section>
-    </section>
+    </div>
+    <dialog id="invite-created" aria-labelledby="created-title">
+      <h2 id="created-title">Invite created</h2>
+      <p>This link and QR are shown only once. Share privately. Closing discards both.</p>
+      <img id="invite-qr" alt="Invitation QR code" width="280" height="280">
+      <pre id="invite-link" tabindex="0"></pre>
+      <div class="bar"><button id="copy-link">Copy link</button><button class="secondary" id="close">Close</button></div>
+      <div id="copy-status" role="status"></div>
+    </dialog>
+    <div id="toast" role="status"></div>
   </main>
   <script src="/admin.js"></script>
 </body>

@@ -1,186 +1,276 @@
-("use strict");
+"use strict";
 
-const $ = (id) => document.getElementById(id);
-let currentNetwork = null;
+const $ = id => document.getElementById(id);
 const tokenKey = "ltmesh-control-admin-token";
+const tabs = document.querySelectorAll("[data-page]");
+let currentNetwork, networks = [], busy = false, toastTimer;
+const networkPath = id => "/api/networks/" + encodeURIComponent(id);
 
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  }[c]));
-}
-
-function getToken() {
-  return sessionStorage.getItem(tokenKey) || "";
-}
-
-async function request(path, options = {}) {
-  const headers = { Accept: "application/json" };
-  headers.Authorization = "Bearer " + getToken();
-  if (options.body !== undefined) {
+async function request(path, data) {
+  const headers = { Accept: "application/json", Authorization: "Bearer " + sessionStorage.getItem(tokenKey) };
+  const options = { headers };
+  if (data !== undefined) {
     headers["Content-Type"] = "application/json";
     headers["X-LTmesh-CSRF"] = "1";
+    options.method = "POST";
+    options.body = JSON.stringify(data);
   }
-  const response = await fetch(path, { ...options, headers });
-  const text = await response.text();
-  let body = null;
-  try { body = text ? JSON.parse(text) : null; } catch (_) { body = { error: text }; }
-  if (!response.ok) {
-    throw new Error((body && body.error) || ("HTTP " + response.status));
-  }
-  return body;
+  const response = await fetch(path, options);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
 }
 
-function showLogin(message) {
-  $("app").hidden = true;
-  $("login").hidden = false;
-  $("login-error").textContent = message || "";
+function element(tag, text, className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text ?? "";
+  node.className = className;
+  return node;
 }
 
-function showApp() {
-  $("login").hidden = true;
-  $("app").hidden = false;
+function table(id, headings, rows, empty) {
+  const container = $(id);
+  if (!rows.length) {
+    container.replaceChildren(element("div", empty, "empty"));
+    return;
+  }
+  const grid = document.createElement("table");
+  const head = grid.createTHead().insertRow();
+  for (const heading of headings) head.append(element("th", heading));
+  const body = grid.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().append(value ?? "—");
+  }
+  container.replaceChildren(grid);
+}
+
+function notify(message) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = message;
+  toastTimer = setTimeout(() => { $("toast").textContent = ""; }, 3000);
+}
+
+// Serialize navigation, writes and refreshes so an old result never targets a new network.
+async function run(task) {
+  if (busy) return;
+  busy = true;
+  $("error").hidden = true;
+  $("app").setAttribute("aria-busy", "true");
+  $("refresh-btn").textContent = "Loading…";
+  $("login-btn").disabled = true;
+  $("login-btn").textContent = "Connecting…";
+  $("network-detail").inert = true;
+  try {
+    await task();
+  } catch (error) {
+    if ($("app").hidden) {
+      sessionStorage.removeItem(tokenKey);
+      $("login-error").textContent = "Login failed: " + error.message;
+    } else {
+      $("error").firstElementChild.textContent = error.message + " · Displayed data may be stale.";
+      $("error").hidden = false;
+      $("error").scrollIntoView({ block: "nearest" });
+    }
+  } finally {
+    busy = false;
+    $("network-detail").inert = false;
+    $("app").removeAttribute("aria-busy");
+    $("refresh-btn").textContent = "Refresh";
+    $("login-btn").textContent = "Open admin";
+    $("login-btn").disabled = false;
+  }
+}
+
+function renderNetworks() {
+  const query = $("filter").value.trim().toLowerCase();
+  const matches = networks.filter(n => [n.id, n.name, n.cidr].join(" ").toLowerCase().includes(query));
+  const rows = matches.map(n => {
+    const open = element("button", n.id, "secondary");
+    return [open, n.name || "—", n.cidr, `${n.pool_start}–${n.pool_end}`, n.member_count, n.lease_count, n.invite_count];
+  });
+  table("networks", ["Network ID", "Name", "CIDR", "Address pool", "Members", "Leases", "All invites"], rows,
+    query ? "No matching networks. Clear the filter to see all." : "No networks configured.");
+  rows.forEach(([button], i) => {
+    const row = button.closest("tr");
+    const id = matches[i].id;
+    row.className = "network-row" + (id === currentNetwork ? " selected" : "");
+    row.onclick = () => run(async () => {
+      const detail = await request(networkPath(id));
+      renderDetail(detail);
+      renderNetworks();
+      requestAnimationFrame(() => {
+        $("network-title").focus({ preventScroll: true });
+        $("network-detail").scrollIntoView();
+      });
+    });
+  });
 }
 
 async function refreshStatus() {
-  const status = await request("/api/status");
-  $("status-line").textContent = "control " + status.version + " · " + status.public_key.slice(0, 16) + "…";
+  const previous = $("stats").querySelector("strong");
+  if (previous) previous.textContent = "Checking…";
+  let status;
+  try {
+    status = await request("/api/status");
+  } catch (error) {
+    if (previous) previous.textContent = "Unavailable";
+    throw error;
+  }
+  $("login").hidden = true;
+  $("app").hidden = false;
+  $("status-line").textContent = `v${status.version} · ${status.public_key.slice(0, 16)}…`;
   const adv = status.advertised || {};
-  const parts = [];
-  parts.push("<p><strong>Advertised control:</strong> " + escapeHTML(adv.control || "(not configured)") + "</p>");
-  if (adv.relay) parts.push("<p><strong>Relay:</strong> " + escapeHTML(adv.relay) + " · key " + escapeHTML((adv.relay_key || "").slice(0, 16)) + "…</p>");
-  if (adv.rendezvous) parts.push("<p><strong>Rendezvous:</strong> " + escapeHTML(adv.rendezvous) + " · key " + escapeHTML((adv.server_key || "").slice(0, 16)) + "…</p>");
-  if (!adv.control) parts.push("<p class=\"error\">Start control with --advertise-control (and relay/rendezvous) before creating invites.</p>");
-  $("advertised").innerHTML = parts.join("");
-  const rows = (status.networks || []).map((network) => `
-    <tr class="network-row" data-id="${escapeHTML(network.id)}">
-      <td>${escapeHTML(network.id)}</td>
-      <td>${escapeHTML(network.name)}</td>
-      <td>${escapeHTML(network.cidr)}</td>
-      <td>${escapeHTML(network.pool_start)}–${escapeHTML(network.pool_end)}</td>
-      <td>${network.member_count}</td>
-      <td>${network.lease_count}</td>
-      <td>${network.invite_count}</td>
-    </tr>`).join("");
-  $("networks").innerHTML = `<table><thead><tr><th>ID</th><th>Name</th><th>CIDR</th><th>Pool</th><th>Members</th><th>Leases</th><th>Invites</th></tr></thead><tbody>${rows || "<tr><td colspan=\"7\" class=\"muted\">No networks</td></tr>"}</tbody></table>`;
-  document.querySelectorAll(".network-row").forEach((row) => {
-    row.addEventListener("click", () => loadNetwork(row.dataset.id));
-  });
-  if (currentNetwork) await loadNetwork(currentNetwork);
+  const endpoint = (label, value, key) => {
+    const block = element("div");
+    block.append(element("dt", label), element("dd", value || "Not configured"));
+    if (key) block.append(element("small", `Key ${key.slice(0, 16)}…`));
+    return block;
+  };
+  $("advertised").replaceChildren(endpoint("Control", adv.control), endpoint("Relay", adv.relay, adv.relay_key),
+    endpoint("Rendezvous", adv.rendezvous, adv.server_key), endpoint("force_relay", adv.force_relay ? "On" : "Off"));
+  if (!adv.control) $("advertised").append(element("div", "Set --advertise-control before creating invites."));
+  networks = status.networks || [];
+  const total = key => networks.reduce((sum, n) => sum + n[key], 0);
+  const stats = [["Control", "Online"], ["Networks", networks.length], ["Members", total("member_count")],
+    ["Active invites", "…"], ["Leases", total("lease_count")]];
+  $("stats").replaceChildren(...stats.map(([label, value]) => {
+    const card = element("div", label, "stat");
+    card.append(element("strong", value));
+    return card;
+  }));
+  renderNetworks();
+  const selected = networks.find(n => n.id === currentNetwork) || networks[0];
+  if (!selected) $("network-detail").hidden = true;
+  // Summary counts include revoked and expired invites. Only fetch details where needed.
+  let active = 0;
+  const count = detail => (detail.invites || []).filter(invite => invite.status === "active").length;
+  const metric = $("stats").children[3].lastElementChild;
+  try {
+    if (selected) {
+      const detail = await request(networkPath(selected.id));
+      active += count(detail);
+      renderDetail(detail);
+      renderNetworks();
+    }
+    const others = networks.filter(n => n.invite_count && n.id !== selected.id);
+    for (let i = 0; i < others.length; i += 4) {
+      const batch = await Promise.all(others.slice(i, i + 4).map(n => request(networkPath(n.id))));
+      for (const detail of batch) active += count(detail);
+    }
+    metric.textContent = active;
+  } catch (error) {
+    metric.textContent = "Unknown";
+    throw error;
+  }
 }
 
-async function loadNetwork(id) {
-  currentNetwork = id;
-  const detail = await request("/api/networks/" + encodeURIComponent(id));
+function selectPage(page) {
+  for (const button of tabs) button.setAttribute("aria-pressed", String(button.dataset.page === page));
+  for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== page;
+}
+for (const button of tabs) button.onclick = () => selectPage(button.dataset.page);
+
+function destructive(label, className, question, path, body) {
+  const button = element("button", label, "danger " + className);
+  button.onclick = () => {
+    if (!confirm(question)) return;
+    run(async () => {
+      await request(path, body);
+      notify("Revoked");
+      await refreshStatus();
+    });
+  };
+  return button;
+}
+
+function renderDetail(detail) {
+  if (currentNetwork !== detail.id) {
+    selectPage("members");
+    $("add-member-form").reset();
+    $("invite-form").reset();
+  }
+  currentNetwork = detail.id;
+  const path = networkPath(currentNetwork);
   $("network-detail").hidden = false;
   $("network-title").textContent = "Network " + detail.id + (detail.name ? " — " + detail.name : "");
-  $("network-summary").innerHTML = `<p>${escapeHTML(detail.cidr)} · pool ${escapeHTML(detail.pool_start)}–${escapeHTML(detail.pool_end)}</p>`;
-  const memberRows = (detail.members_detail || []).map((member) => `
-    <tr>
-      <td>${escapeHTML(member.name)}</td>
-      <td><code>${escapeHTML(member.public_key)}</code></td>
-      <td>${escapeHTML(member.virtual_ip || "no lease")}</td>
-      <td>${member.has_lease ? escapeHTML(member.lease_ttl_seconds) + "s" : ""}</td>
-      <td>${member.dynamic ? "dynamic" : "static"}</td>
-      <td><button class="danger remove-member" data-key="${escapeHTML(member.public_key)}">Remove / revoke</button></td>
-    </tr>`).join("");
-  $("members").innerHTML = `<table><thead><tr><th>Name</th><th>Public key</th><th>Virtual IP</th><th>Lease</th><th>Source</th><th></th></tr></thead><tbody>${memberRows || "<tr><td colspan=\"6\" class=\"muted\">No members</td></tr>"}</tbody></table>`;
-  document.querySelectorAll(".remove-member").forEach((button) => {
-    button.addEventListener("click", async () => {
-      if (!confirm("Revoke this member and release its lease?")) return;
-      try {
-        await request("/api/networks/" + encodeURIComponent(id) + "/members/remove", {
-          method: "POST", body: JSON.stringify({ public_key: button.dataset.key })
-        });
-        await refreshStatus();
-      } catch (error) { alert(error.message); }
-    });
-  });
-  $("revoked").textContent = (detail.revoked || []).join("\n") || "(none)";
-  const inviteRows = (detail.invites || []).map((invite) => `
-    <tr>
-      <td>${escapeHTML(invite.id)}</td>
-      <td>${escapeHTML(invite.name || "")}</td>
-      <td>${escapeHTML(invite.status)}</td>
-      <td>${escapeHTML(invite.uses)} / ${escapeHTML(invite.max_uses)}</td>
-      <td>${escapeHTML(invite.expires_at || "")}</td>
-      <td>${escapeHTML((invite.used_by || []).map((u) => u.public_key.slice(0, 12) + "…").join(", "))}</td>
-      <td><button class="secondary revoke-invite" data-id="${escapeHTML(invite.id)}">Revoke</button></td>
-    </tr>`).join("");
-  $("invites").innerHTML = `<table><thead><tr><th>Invite ID</th><th>Name</th><th>Status</th><th>Uses</th><th>Expires</th><th>Used by</th><th></th></tr></thead><tbody>${inviteRows || "<tr><td colspan=\"7\" class=\"muted\">No invites</td></tr>"}</tbody></table>`;
-  document.querySelectorAll(".revoke-invite").forEach((button) => {
-    button.addEventListener("click", async () => {
-      try {
-        await request("/api/networks/" + encodeURIComponent(id) + "/invites/" + encodeURIComponent(button.dataset.id) + "/revoke", { method: "POST", body: "{}" });
-        await refreshStatus();
-      } catch (error) { alert(error.message); }
-    });
-  });
-  $("services").textContent = JSON.stringify({ services: detail.services || [], routes: detail.routes || [] }, null, 2);
+  $("network-summary").textContent = `${detail.cidr} · Pool ${detail.pool_start}–${detail.pool_end}`;
+  const members = detail.members_detail || [];
+  const key = value => element("code", value);
+  const ttl = m => `${m.lease_ttl_seconds ?? 0}s`;
+  table("members", ["Name", "Public key", "Virtual IP", "Lease", "Source", "Action"], members.map(m => [
+    m.name, key(m.public_key), m.virtual_ip || "No lease", m.has_lease ? ttl(m) : "—", m.dynamic ? "Dynamic" : "Static",
+    destructive("Remove / revoke", "remove-member", `Remove ${m.name} (${m.public_key.slice(0, 12)}…) and release its lease?`,
+      path + "/members/remove", { public_key: m.public_key })
+  ]), "No members. Add a public key or create an invite.");
+  $("revoked").textContent = (detail.revoked || []).join("\n") || "No revoked keys";
+  table("leases", ["Name", "Virtual IP", "Remaining", "Expires", "Public key"], members.filter(m => m.has_lease)
+    .map(m => [m.name, m.virtual_ip, ttl(m), m.lease_expires_at, key(m.public_key)]), "No leases.");
+  const invites = detail.invites || [];
+  table("invites", ["Invite ID", "Name", "Status", "Uses", "Expires", "Used by", "Action"], invites.map(i => [
+    i.id, i.name || "—", element("span", i.status, i.status === "active" ? "badge active" : "badge"),
+    `${i.uses} / ${i.max_uses}`, i.expires_at, (i.used_by || []).map(u => u.public_key.slice(0, 12) + "…").join(", ") || "—",
+    i.revoked ? "—" : destructive("Revoke", "revoke-invite", `Revoke invite ${i.id}? This link will stop working.`,
+      path + "/invites/" + encodeURIComponent(i.id) + "/revoke", {})
+  ]), "No invites. Create one above to join a device.");
+  table("joins", ["Joined", "Invite ID", "Public key"], invites.flatMap(i => (i.used_by || []).map(u =>
+    [u.used_at, i.id, key(u.public_key)])).sort((a, b) => Date.parse(b[0]) - Date.parse(a[0])), "No recorded invitation uses.");
+  const allowed = item => key((item.allowed_peers || []).join("\n") || "—");
+  table("services", ["Name", "Protocol", "Port", "Owner", "Allowed peers"], (detail.services || []).map(s =>
+    [s.name, s.protocol, s.port, key(s.owner_public_key), allowed(s)]), "No published services.");
+  table("routes", ["Name", "CIDR", "Masquerade", "Owner", "Allowed peers"], (detail.routes || []).map(r =>
+    [r.name, r.cidr, r.masquerade ? "On" : "Off", key(r.owner_public_key), allowed(r)]), "No published LAN routes.");
 }
 
-$("login-btn").addEventListener("click", async () => {
+$("login-btn").onclick = () => {
   const token = $("token").value.trim();
   if (!token) { $("login-error").textContent = "Enter the admin token"; return; }
+  $("token").value = "";
   sessionStorage.setItem(tokenKey, token);
-  try {
-    showApp();
-    await refreshStatus();
-    $("login-error").textContent = "";
-  } catch (error) {
-    sessionStorage.removeItem(tokenKey);
-    showLogin("Login failed: " + error.message);
-  }
-});
+  run(refreshStatus);
+};
+$("token").onkeydown = event => { if (event.key === "Enter") $("login-btn").click(); };
+$("refresh-btn").onclick = $("retry").onclick = () => run(refreshStatus);
+$("filter").oninput = renderNetworks;
 
-$("token").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") $("login-btn").click();
-});
-
-$("refresh-btn").addEventListener("click", async () => {
-  try { await refreshStatus(); } catch (error) { alert(error.message); }
-});
-
-$("add-member-form").addEventListener("submit", async (event) => {
+$("add-member-form").onsubmit = event => {
   event.preventDefault();
-  if (!currentNetwork) return;
-  try {
-    await request("/api/networks/" + encodeURIComponent(currentNetwork) + "/members", {
-      method: "POST",
-      body: JSON.stringify({ name: $("member-name").value.trim(), public_key: $("member-key").value.trim() })
-    });
-    $("member-name").value = "";
-    $("member-key").value = "";
+  const publicKey = $("member-key").value.trim();
+  if (!confirm(`Allow ${publicKey.slice(0, 12)}… to join ${currentNetwork}?`)) return;
+  run(async () => {
+    await request(networkPath(currentNetwork) + "/members", { name: $("member-name").value.trim(), public_key: publicKey });
+    $("add-member-form").reset();
+    notify("Member added or restored");
     await refreshStatus();
-  } catch (error) { alert(error.message); }
-});
+  });
+};
 
-$("invite-form").addEventListener("submit", async (event) => {
+const dialog = $("invite-created");
+$("invite-form").onsubmit = event => {
   event.preventDefault();
-  if (!currentNetwork) return;
-  try {
-    const ttlMinutes = Number($("invite-ttl").value || "60");
-    const result = await request("/api/networks/" + encodeURIComponent(currentNetwork) + "/invites", {
-      method: "POST",
-      body: JSON.stringify({ name: $("invite-name").value.trim(), ttl_seconds: ttlMinutes * 60, max_uses: Number($("invite-uses").value || "1") })
+  run(async () => {
+    const result = await request(networkPath(currentNetwork) + "/invites", {
+      name: $("invite-name").value.trim(), ttl_seconds: Number($("invite-ttl").value) * 60, max_uses: Number($("invite-uses").value)
     });
     $("invite-link").textContent = result.link;
     $("invite-qr").src = "data:image/png;base64," + result.qr_png_base64;
-    $("invite-created").hidden = false;
+    dialog.showModal();
     $("invite-form").reset();
     await refreshStatus();
-  } catch (error) { alert(error.message); }
-});
-
-$("copy-link").addEventListener("click", async () => {
+  });
+};
+$("copy-link").onclick = async () => {
   try {
     await navigator.clipboard.writeText($("invite-link").textContent);
+    $("copy-status").textContent = "Link copied";
   } catch (_) {
-    alert("Clipboard unavailable; select the link manually.");
+    $("copy-status").textContent = "Clipboard unavailable; select the link manually.";
   }
-});
-
-(async function init() {
-  if (!getToken()) { showLogin(""); return; }
-  try { showApp(); await refreshStatus(); } catch (error) { showLogin(error.message); }
-})();
+};
+$("close").onclick = () => dialog.close();
+dialog.onclose = () => {
+  $("invite-link").textContent = $("copy-status").textContent = "";
+  $("invite-qr").removeAttribute("src");
+};
+window.addEventListener("pagehide", () => { if (dialog.open) { dialog.close(); dialog.onclose(); } });
+if (sessionStorage.getItem(tokenKey)) run(refreshStatus);
