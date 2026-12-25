@@ -165,3 +165,4 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 - 客户端 `invite` 字段贯穿配置校验/保存；`mobile/androidbridge` 在配置含 `invite` 时先调用 control `Join`，已存在成员时由服务端按成员返回且不消耗邀请。
 - 导入后自动保存配置并请求 `VpnService` 授权；仍需要用户系统 VPN/通知授权弹窗。邀请 token 只保存在 app 私有配置/内存，不写日志，不在表单中显示。
 - 本阶段只完成 Go 侧测试与源码接入；Android SDK/JDK 环境本轮未重建，未生成新 APK，也未在模拟器/真机执行一键入网验收。不得将源码接入声明为 Android 真机通过。
+- P5.1 修订：导入不再隐式强制 relay；`force_relay` 仅当 profile 显式设置时生效。重连优先 control `Acquire`，仅 unauthorized 时回退 `Join`。Android 工具链/SDK 本轮缺失，构建和模拟器/真机验收仍为阻塞项。

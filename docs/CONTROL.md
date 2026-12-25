@@ -147,3 +147,11 @@ API 路由：
 - Token、私钥、邀请 hash 不写入日志或 HTML；Admin UI 只在创建时显示完整邀请链接/QR
 - 管理后台不直接编辑 state 文件，所有修改通过 control 运行时锁和原子持久化
 - 旧客户端协议/数据面不回退；动态成员撤销的已建立数据链路行为将在客户端/设备集成阶段验证并记录
+
+## 8. P5.1 验收与修订
+
+- **relay 策略**：join profile 新增可选 `force_relay`（缺省 false）。控制面 `--advertise-force-relay` 显式开启时才把它写入 profile；默认保持“优先直连，失败回退 relay”。iOS/Android/Linux 导入不再因为存在 relay 而隐式设置 `force_relay=true`。
+- **邀请生命周期**：`control.AcquireOrJoin` 对重连先调用 `Acquire`；只有控制面返回 `unauthorized_member` 时才用 invite 调用 `Join`。首次加入成功后，邀请已用/过期/撤销仍是成员时可正常 Acquire；被 `RemoveMember` 的成员因 a3d183b 的 tombstone 检查，旧邀请 Join 仍返回 unauthorized，且不消耗邀请。管理员 `AddMember` 后可 Acquire。
+- **浏览器验收（Chrome/Playwright，隔离的 203.88.112.227:8782 测试实例）**：已登录并操作网络/成员/邀请页面；创建并展示一次性邀请 QR/链接、有限次数邀请、撤销、移除并恢复动态成员、等待过期邀请显示 `expired`；通过 Go control 客户端消耗邀请后后台显示 `exhausted` 和使用者；页面无控制台错误、无 URL/HTML 中的 admin token、CSP 生效、无 CORS、无 CSRF 与跨源写请求均被 403 拒绝。截图/证据保存于本地 `dist/p51-evidence/`（未提交）。
+- **验收测试**：`TestRemovedMemberCannotRejoinWithOldInvite`、`TestAcquireOrJoinPrefersAcquireAfterInviteInvalid` 通过；`go test ./...`、`-race ./internal/control ./internal/manage`、`go vet ./...`、iostest/androidtest 通过。
+- **未完成**：P5B iOS/Android 构建与真机/模拟器一键入网；P5C OpenWrt SDK 包构建与 LuCI VM 验收。当前环境没有 Android SDK/NDK 或 OpenWrt SDK；iOS 构建和真机验收将在 CI 完成后报告。

@@ -49,6 +49,8 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 - P5B 客户端/节点一键配置：iOS `ltmesh://` URL scheme 与邀请链接导入、Android deep link、Linux `ltmeshd --manage` WebUI 邀请导入；客户端加入后自动获取 IP/启动 VPN/核心。Go 测试通过；iOS/Android 构建与真机/模拟器一键入网验收尚未执行。
 - P5C OpenWrt 原生 LuCI：菜单/ACL/JS 视图、本机 helper（node manage token 不暴露浏览器）、邀请导入、状态/启停/日志；包依赖与内容检查脚本已更新。OpenWrt 24.10/25.12 包构建与 VM 验收尚未执行。
 
+- P5.1 验收闭环：管理后台已用 Chrome/Playwright 真实验收（登录、邀请 QR/链接、撤销、成员移除/恢复、过期/已用状态、CSP/CSRF/CORS、无控制台错误）；join profile `force_relay` 默认为 false，客户端重连优先 Acquire、仅 unauthorized 回退 Join；a3d183b 的移除成员旧邀请拒绝回归通过。iOS CI 构建、iPhone 真机一键入网、Android 工具链/APK 与 OpenWrt SDK/LuCI VM 验收仍需补齐，当前环境缺少 Android SDK/NDK 和 OpenWrt SDK。
+
 当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS 生产化发布/App Store/TestFlight、macOS 桌面；Android 和 iOS 都不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 原生 LuCI 已加入但尚未构建/实测，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
 
 ## 平台矩阵

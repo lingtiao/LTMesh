@@ -144,3 +144,4 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 - 解析 profile 后构建设置 `invite` 的控制配置，调用既有 `validateConfig`/保存并自动 `Connect`；冷启动时先保存待导入配置，`prepare()` 完成后再连接。
 - 导入后在 App 内只显示直接状态；邀请 token 不写日志。已存在成员的失效/已用邀请由 control `Join` 按已授权成员处理；仍会走系统 VPN 授权。
 - 本阶段只完成 Swift 源码接入和 Go 侧 profile/control 测试；尚未通过 GitHub Actions 重新构建/签名 IPA，也未在 iPhone 上执行一键入网实机验收。不得将源码接入声明为真机通过。
+- P5.1 修订：join profile 的 `force_relay` 现在是可选字段，缺省 false；导入不再自动强制 relay。App 重连通过 `control.AcquireOrJoin` 优先 `Acquire`，仅在 unauthorized 时回退 `Join`；邀请失效不影响已加入成员。P5.1 iOS CI 构建与真机一键入网验收仍待完成，旧 P4C 结果不能当作 P5B 通过。
