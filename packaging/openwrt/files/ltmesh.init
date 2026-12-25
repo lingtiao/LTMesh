@@ -1,8 +1,9 @@
 #!/bin/sh /etc/rc.common
 # OpenWrt procd service for ltmesh. The core binary is managed by
 # /usr/lib/ltmesh/ltmesh-run so a crashed instance is cleaned from fw4 before
-# procd respawns it. The management UI is available through a loopback/SSH
-# tunnel; no LuCI page or uhttpd site is installed by this package.
+# procd respawns it. The management UI/API remains loopback-only; a native
+# LuCI page can reach it through the local helper. The node manage token is
+# never sent to the browser.
 
 USE_PROCD=1
 START=95

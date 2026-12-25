@@ -1,0 +1,16 @@
+{
+	"luci-app-ltmesh": {
+		"description": "Manage the local ltmesh node through the loopback management API",
+		"read": {
+			"file": {
+				"/usr/libexec/ltmesh-luci": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/ltmesh-luci": [ "exec" ],
+				"/tmp/ltmesh-luci-join.json": [ "write" ]
+			}
+		}
+	}
+}

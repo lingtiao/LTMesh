@@ -1,6 +1,6 @@
 # OpenWrt 24.10 / 25.12 安装与运行（P4A）
 
-ltmesh 的 OpenWrt 包提供一个节点/网关进程 `/usr/sbin/ltmeshd`、procd 服务和 fw4/nftables LAN 网关后端。管理 UI/API 只监听 loopback，默认通过 SSH 隧道访问；本阶段不安装 LuCI 页面或 uhttpd 站点。桌面/服务器 Linux 继续使用 systemd 和 iptables 网关后端，Windows 行为不变。
+ltmesh 的 OpenWrt 包提供一个节点/网关进程 `/usr/sbin/ltmeshd`、procd 服务和 fw4/nftables LAN 网关后端。管理 UI/API 只监听 loopback；P5C 增加原生 LuCI 页面，由本机 helper 访问 7781 API，页面通过 LuCI 登录在 LAN 访问。桌面/服务器 Linux 继续使用 systemd 和 iptables 网关后端，Windows 行为不变。
 
 ## 1. 支持范围与包
 
@@ -9,7 +9,7 @@ ltmesh 的 OpenWrt 包提供一个节点/网关进程 `/usr/sbin/ltmeshd`、proc
 | 24.10.x | opkg `.ipk`（gzip tar：`debian-binary` + `control.tar.gz` + `data.tar.gz`） | x86_64（VM 实测）；arm64/armv7 构建配置已支持 | `kmod-tun`, `ip-full`, `firewall4`, `nftables-json`, `uci` |
 | 25.12.x | apk-tools ADB `.apk` | x86_64（VM 实测）；arm64/armv7 构建配置已支持 | 同上 |
 
-OpenWrt 包只包含 `ltmeshd`，不打包 control/rendezvous/relay 服务端、Wintun、LuCI 页面、真实身份、配置、token、日志或状态。`.apk` 未签名，安装必须使用 `apk add --allow-untrusted`（或管理员自行签名/建立信任）。
+OpenWrt 包只包含 `ltmeshd`、procd 服务、网关辅助脚本和 P5C LuCI 文件（菜单/ACL/JS/helper），不打包 control/rendezvous/relay 服务端、Wintun、真实身份、配置、token、日志或状态。`.apk` 未签名，安装必须使用 `apk add --allow-untrusted`（或管理员自行签名/建立信任）。
 
 版本来自仓库根 [`VERSION`](../VERSION)，当前 `0.4.0`，SDK 包版本为 `0.4.0-r1`。
 
@@ -171,7 +171,7 @@ ip saddr <peer>/32 ip daddr <LAN CIDR> oifname "lan_interface" masquerade
 
 ## 7. 管理界面（SSH 隧道）
 
-OpenWrt 不安装 uhttpd/LuCI 页面，管理界面仍是内嵌在 `ltmeshd` 的 loopback Web UI/API：
+OpenWrt 节点管理界面仍是内嵌在 `ltmeshd` 的 loopback Web UI/API；P5C 另加原生 LuCI 页面和本机 helper，见第 9 节。SSH 隧道访问旧 loopback UI 的方式仍可用：
 
 ```sh
 # 在宿主机建立隧道（把 17781 映射到路由器的 127.0.0.1:7781）
@@ -201,10 +201,11 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:17781/api/status
 
 ## 9. 已知限制
 
-- 不提供 LuCI 配置页面、UCI 配置生成器或 uhttpd 站点；配置仍是 JSON（可用管理 UI/API）。OpenWrt 上只安装 `ltmeshd`，没有 control/rendezvous/relay 服务端包。
+- 配置仍是 JSON（可用管理 UI/API 或 P5C LuCI 的邀请导入）；UCI 配置生成器仍不提供。OpenWrt 上只安装 `ltmeshd`，没有 control/rendezvous/relay 服务端包。
 - 25.12 `.apk` 未签名，必须 `--allow-untrusted` 或管理员自签名；生产使用应签名/建立信任。
 - 本轮 x86_64 虚拟机实测；arm64/armv7 仅 Go 构建配置/交叉编译验证，未生成或实测对应架构包/VM。
 - 需要 `kmod-tun`、`kmod-veth`（仅测试 LAN netns 需要，不是包依赖）、`ip-full`、`firewall4`、`nftables-json`、`uci`；OpenWrt 内核配置须提供 TUN 和所需 netfilter/nftables 模块（依赖包/镜像提供）。
 - 不提供 OpenWrt 原生 `iptables` 网关；桌面/服务器 Linux 继续使用 iptables 后端。Windows LAN 网关仍不实现。
+- P5C 已加入原生 LuCI 页面（`/www/luci-static/resources/view/ltmesh.js`）、菜单/ACL、本机 helper `/usr/libexec/ltmesh-luci` 和包安装/检查脚本更新。LuCI 浏览器只调用受限 rpcd/file RPC；helper 在本机读取 `/etc/ltmesh/management.token` 调用 7781 API，浏览器不接触 node manage token，不暴露 LAN CGI 代理。邀请导入通过 0600 临时 JSON 文件和 helper 完成，导入后删除。**本轮未重新获取 OpenWrt SDK/镜像，未构建 24.10 ipk 或 25.12 apk，也未在 OpenWrt 24.10/25.12 VM 上执行 LuCI 局域网访问、邀请导入、启停和日志验收；包依赖（新增 luci-base/rpcd/curl）也需在 SDK/feed 环境重新验证。** 因此不能声明 P5C 已通过。P5C 之前的 OpenWrt 网关/包验证记录见上一节。
 - 不做默认出口/WAN 代理、跨节点路由、服务代理/用户态 TCP 栈、动态热更新、断线重连、账号、云托管、自动升级、移动端；不改变 P0–P3E 的协议、ACL、控制面或安全边界。
 - 管理 token 是 root-only 本地凭据；通过 SSH 隧道时不要把 7781 暴露到 WAN。`/etc/ltmesh` 是持久配置区，管理 token/身份/配置必须按 0600 权限保护。

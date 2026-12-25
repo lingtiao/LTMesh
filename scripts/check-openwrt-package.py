@@ -25,6 +25,10 @@ REQUIRED = {
     "usr/lib/ltmesh/ltmesh-run",
     "usr/lib/ltmesh/ltmesh-fw4-setup",
     "etc/ltmesh/config.example.json",
+    "usr/libexec/ltmesh-luci",
+    "usr/share/luci/menu.d/luci-app-ltmesh.json",
+    "usr/share/rpcd/acl.d/luci-app-ltmesh.json",
+    "www/luci-static/resources/view/ltmesh.js",
 }
 FORBIDDEN_PREFIXES = (
     "etc/ltmesh/identity.json",
@@ -35,7 +39,7 @@ FORBIDDEN_PREFIXES = (
     "etc/ltmesh/fw4-srcnat.nft",
     "etc/ltmesh/ip_forward.original",
 )
-REQUIRED_DEPS = ("kmod-tun", "ip-full", "firewall4", "nftables-json", "uci")
+REQUIRED_DEPS = ("kmod-tun", "ip-full", "firewall4", "nftables-json", "uci", "luci-base", "rpcd", "curl")
 
 
 def norm(name):

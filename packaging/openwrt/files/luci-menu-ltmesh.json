@@ -1,0 +1,13 @@
+{
+	"admin/network/ltmesh": {
+		"title": "ltmesh",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "ltmesh"
+		},
+		"depends": {
+			"acl": [ "luci-app-ltmesh" ]
+		}
+	}
+}

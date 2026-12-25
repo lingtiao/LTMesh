@@ -1,0 +1,55 @@
+#!/bin/sh
+# OpenWrt LuCI backend helper. It reads the node management token locally and
+# talks to the loopback node manage API; the browser never sees the token.
+set -eu
+
+BASE="http://127.0.0.1:7781"
+TOKEN_FILE="/etc/ltmesh/management.token"
+CURL="/usr/bin/curl"
+CFG=
+JOIN_FILE=
+
+cleanup() {
+	[ -n "$CFG" ] && rm -f "$CFG"
+	[ -n "$JOIN_FILE" ] && rm -f "$JOIN_FILE"
+}
+trap cleanup EXIT HUP INT TERM
+
+[ -r "$TOKEN_FILE" ] || { echo "ltmesh management token is not readable" >&2; exit 1; }
+token=$(tr -d '\r\n' <"$TOKEN_FILE")
+[ -n "$token" ] || { echo "ltmesh management token is empty" >&2; exit 1; }
+[ -x "$CURL" ] || { echo "curl is required for the ltmesh LuCI helper" >&2; exit 1; }
+
+CFG=$(mktemp /tmp/ltmesh-luci-config.XXXXXX)
+chmod 0600 "$CFG"
+{
+	printf 'silent\nshow-error\nfail\nmax-time = 15\n'
+	printf 'header = "Authorization: Bearer %s"\n' "$token"
+	printf 'header = "X-LTmesh-CSRF: 1"\n'
+	if [ "${1:-}" = "stop" ] || [ "${1:-}" = "restart" ]; then
+		printf 'header = "X-LTmesh-Confirm: true"\n'
+	fi
+} >"$CFG"
+
+case "${1:-}" in
+	status)
+		"$CURL" -K "$CFG" "$BASE/api/status" ;;
+	logs)
+		limit=${2:-200}
+		case "$limit" in ''|*[!0-9]*) echo "invalid log limit" >&2; exit 2 ;; esac
+		"$CURL" -K "$CFG" "$BASE/api/logs?limit=$limit" ;;
+	start)
+		"$CURL" -K "$CFG" -X POST "$BASE/api/core/start" ;;
+	stop)
+		"$CURL" -K "$CFG" -X POST "$BASE/api/core/stop" ;;
+	restart)
+		"$CURL" -K "$CFG" -X POST "$BASE/api/core/restart" ;;
+	import-file)
+		JOIN_FILE=${2:-}
+		[ -n "$JOIN_FILE" ] || { echo "invite JSON path is required" >&2; exit 2; }
+		[ -r "$JOIN_FILE" ] || { echo "invite JSON is not readable" >&2; exit 1; }
+		"$CURL" -K "$CFG" -H 'Content-Type: application/json' --data-binary @"$JOIN_FILE" -X POST "$BASE/api/join" ;;
+	*)
+		echo "unknown ltmesh-luci command" >&2
+		exit 2 ;;
+esac

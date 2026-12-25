@@ -23,13 +23,14 @@ define Package/ltmesh
   CATEGORY:=Network
   SUBMENU:=VPN
   TITLE:=ltmesh P2P virtual network node and fw4 LAN gateway
-  DEPENDS:=@(x86_64||aarch64||arm) +kmod-tun +ip-full +firewall4 +nftables-json +uci
+  DEPENDS:=@(x86_64||aarch64||arm) +kmod-tun +ip-full +firewall4 +nftables-json +uci +luci-base +rpcd +curl
 endef
 
 define Package/ltmesh/description
   ltmesh node and LAN gateway for OpenWrt. Provides a procd service, TUN
   client/control-plane support, per-peer service ACLs, and fw4/nftables LAN
-  forwarding/NAT. Management UI/API is loopback-only and available over SSH.
+  forwarding/NAT. Includes a native LuCI page (local LAN access via the LuCI
+  login session) and the loopback-only node management API.
 endef
 
 define Package/ltmesh/conffiles
@@ -59,11 +60,16 @@ endef
 
 define Package/ltmesh/install
 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/usr/lib/ltmesh $(1)/etc/ltmesh
+	$(INSTALL_DIR) $(1)/usr/libexec $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d $(1)/www/luci-static/resources/view
 	$(INSTALL_BIN) $(LT_PREBUILT_DIR)/ltmeshd $(1)/usr/sbin/ltmeshd
 	$(INSTALL_BIN) $(LT_SOURCE_DIR)/files/ltmesh.init $(1)/etc/init.d/ltmesh
 	$(INSTALL_BIN) $(LT_SOURCE_DIR)/files/ltmesh-run $(1)/usr/lib/ltmesh/ltmesh-run
 	$(INSTALL_BIN) $(LT_SOURCE_DIR)/files/ltmesh-fw4-setup $(1)/usr/lib/ltmesh/ltmesh-fw4-setup
 	$(INSTALL_CONF) $(LT_SOURCE_DIR)/files/config.example.json $(1)/etc/ltmesh/config.example.json
+	$(INSTALL_BIN) $(LT_SOURCE_DIR)/files/ltmesh-luci $(1)/usr/libexec/ltmesh-luci
+	$(INSTALL_DATA) $(LT_SOURCE_DIR)/files/luci-menu-ltmesh.json $(1)/usr/share/luci/menu.d/luci-app-ltmesh.json
+	$(INSTALL_DATA) $(LT_SOURCE_DIR)/files/luci-acl-ltmesh.json $(1)/usr/share/rpcd/acl.d/luci-app-ltmesh.json
+	$(INSTALL_DATA) $(LT_SOURCE_DIR)/files/luci-view-ltmesh.js $(1)/www/luci-static/resources/view/ltmesh.js
 endef
 
 $(eval $(call BuildPackage,ltmesh))
