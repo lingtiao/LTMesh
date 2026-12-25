@@ -160,89 +160,154 @@ struct ContentView: View {
     @State private var message = ""
     @State private var logs = ""
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var snapshot: TunnelSnapshot?
+    @State private var starting = false
+    @State private var requestID = UUID()
+    @State private var inviteConfig = ""
+
+    private var canImport: Bool {
+        !starting && (vpn.status == .disconnected || vpn.status == .invalid)
+    }
+
     var body: some View {
         NavigationView {
-            Form {
-                Section("Identity") {
-                    Text(publicKey.isEmpty ? "Initializing..." : publicKey)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Dashboard(vpn: vpn, snapshot: snapshot, starting: starting,
+                              refresh: refreshExtension, connect: connect)
+                    if !message.isEmpty {
+                        Text(message).font(.callout).foregroundColor(.secondary)
+                    }
                     if !storageWarning.isEmpty {
                         Text(storageWarning).font(.footnote).foregroundColor(.orange)
                     }
+                    joinCard
+                    Text("Settings").font(.title2.bold())
+                    settingsCard
+                    Button("Save configuration") { saveConfig() }
+                        .buttonStyle(.bordered).disabled(starting)
                 }
-                Section("One-click join") {
-                    TextField("Paste invite link (ltmesh://join?...)", text: $inviteLinkInput)
-                        .autocapitalization(.none)
-                        .autocorrectionDisabled()
-                    Button("Import invite and connect") {
-                        importInviteLink(inviteLinkInput)
-                    }
-                    Text("Or open a ltmesh:// join link/QR on this device.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Section("Node") {
-                    TextField("Node name", text: $name)
-                    TextField("Control address (host:port)", text: $control)
-                        .autocapitalization(.none)
-                    TextField("Control public key (64 hex)", text: $controlKey)
-                        .autocapitalization(.none)
-                    TextField("Network id", text: $network)
-                    TextField("Preferred virtual IP (optional)", text: $preferredIP)
-                        .autocapitalization(.none)
-                    TextField("Rendezvous address (host:port)", text: $rendezvous)
-                        .autocapitalization(.none)
-                    TextField("Rendezvous public key (64 hex)", text: $rendezvousKey)
-                        .autocapitalization(.none)
-                    TextField("Relay address (host:port)", text: $relay)
-                        .autocapitalization(.none)
-                    TextField("Relay public key (64 hex)", text: $relayKey)
-                        .autocapitalization(.none)
-                    Toggle("Force relay (skip direct P2P)", isOn: $forceRelay)
-                    Text("Advanced / static JSON (optional, overrides form)")
-                        .font(.footnote)
-                    TextEditor(text: $advanced)
-                        .frame(minHeight: 80)
-                        .font(.system(.footnote, design: .monospaced))
-                }
-                Section("VPN") {
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        Text(vpn.statusText).foregroundColor(statusColor)
-                    }
-                    Button("Save") { saveConfig() }
-                    Button("Connect") { connect() }
-                        .disabled(vpn.status == .connected || vpn.status == .connecting)
-                    Button("Disconnect") { vpn.disconnect() }
-                        .disabled(vpn.status == .disconnected || vpn.status == .invalid)
-                    Button("Refresh extension status/logs") { refreshExtension() }
-                }
-                Section("Logs") {
-                    Text(logs.isEmpty ? "No logs" : logs)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                }
-                if !message.isEmpty {
-                    Section("Message") {
-                        Text(message).font(.footnote)
-                    }
-                }
+                .padding(16)
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("ltmesh")
             .onAppear { prepare() }
             .onOpenURL { url in importInviteLink(url.absoluteString) }
+            .onChange(of: vpn.status) { _ in
+                message = ""
+                logs = ""
+                refreshExtension()
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active { refreshExtension() }
+            }
+            .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in
+                if scenePhase == .active && vpn.status == .connected { refreshExtension() }
+            }
         }
+        .navigationViewStyle(.stack)
+        .tint(.blue)
     }
 
-    private var statusColor: Color {
-        switch vpn.status {
-        case .connected: return .green
-        case .connecting, .reasserting: return .orange
-        case .disconnecting: return .orange
-        default: return .secondary
+    private var joinCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("One-click join", systemImage: "link").font(.headline)
+            SecureField("Paste ltmesh://join link", text: $inviteLinkInput)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+            Button("Import invite and connect") { importInviteLink(inviteLinkInput) }
+                .buttonStyle(.bordered)
+                .disabled(!canImport || inviteLinkInput.isEmpty)
+            if !canImport {
+                Text("Disconnect before joining another network.").font(.footnote)
+            }
+            if !inviteConfig.isEmpty {
+                Text("Using imported configuration. Manual settings are inactive.")
+                    .font(.footnote).foregroundColor(.secondary)
+                Button("Switch to manual settings") { inviteConfig = "" }
+                    .disabled(!canImport)
+            }
         }
+        .meshCard()
+    }
+
+    private var settingsCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            DisclosureGroup("Identity") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Public key").font(.caption).foregroundColor(.secondary)
+                    Text(publicKey.isEmpty ? "Initializing…" : publicKey)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    TextField("Node name", text: $name).disabled(manualFieldsInactive)
+                }.padding(.top, 8)
+            }
+            Divider()
+            DisclosureGroup("Network") {
+                VStack(spacing: 8) {
+                    TextField("Control address (host:port)", text: $control)
+                    TextField("Control public key (64 hex)", text: $controlKey)
+                    TextField("Network ID", text: $network)
+                    TextField("Preferred virtual IP (optional)", text: $preferredIP)
+                    TextField("Rendezvous address (host:port)", text: $rendezvous)
+                    TextField("Rendezvous public key (64 hex)", text: $rendezvousKey)
+                    TextField("Relay address (host:port)", text: $relay)
+                    TextField("Relay public key (64 hex)", text: $relayKey)
+                }.padding(.top, 8).disabled(manualFieldsInactive)
+            }
+            Divider()
+            DisclosureGroup("Routes") { routes }
+            Divider()
+            DisclosureGroup("Advanced JSON") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Non-empty JSON overrides the form. Clear it to use manual fields.")
+                        .font(.footnote).foregroundColor(.secondary)
+                    TextEditor(text: $advanced)
+                        .frame(minHeight: 160)
+                        .font(.system(.footnote, design: .monospaced))
+                        .privacySensitive()
+                        .disabled(!inviteConfig.isEmpty)
+                }.padding(.top, 8)
+            }
+            Divider()
+            DisclosureGroup("Logs") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("Refresh extension logs") { refreshLogs() }
+                        .disabled(vpn.status != .connected)
+                    Text(logs.isEmpty ? "No logs" : logs)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                }.padding(.top, 8)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .textInputAutocapitalization(.never)
+        .disableAutocorrection(true)
+        .meshCard()
+    }
+
+    private var manualFieldsInactive: Bool {
+        !inviteConfig.isEmpty || !advanced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var routes: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Force relay (skip direct P2P)", isOn: $forceRelay)
+                .disabled(manualFieldsInactive)
+            Text("Only peers and authorized LAN routes use the VPN.")
+                .font(.footnote).foregroundColor(.secondary)
+            ForEach(snapshot?.peers ?? [], id: \.virtualIp) { peer in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(peer.name) · \(peer.virtualIp)/32").font(.subheadline.bold())
+                    Text(peer.connected ? (peer.path ?? "Online") : "Offline")
+                    if let routes = peer.lanRoutes, !routes.isEmpty {
+                        Text(routes.joined(separator: ", "))
+                    }
+                }.font(.footnote)
+            }
+        }.padding(.top, 8)
     }
 
     private func prepare() {
@@ -264,7 +329,8 @@ struct ContentView: View {
             if !pendingInviteConfig.isEmpty {
                 let pending = pendingInviteConfig
                 pendingInviteConfig = ""
-                advanced = pending
+                _ = try core.validateConfig(pending)
+                apply(pending)
                 message = "Invite imported; connecting..."
                 connect()
             }
@@ -317,18 +383,18 @@ struct ContentView: View {
             guard let text = String(data: data, encoding: .utf8) else {
                 throw CoreError.message("unable to encode join profile")
             }
-            _ = try core.validateConfig(text)
             inviteLinkInput = ""
             if !prepared {
                 pendingInviteConfig = text
                 message = "Invite imported; initializing identity..."
                 return
             }
-            if vpn.status == .connected || vpn.status == .connecting {
+            guard canImport else {
                 message = "Disconnect the current VPN before importing a new invite"
                 return
             }
-            advanced = text
+            _ = try core.validateConfig(text)
+            apply(text)
             message = "Invite imported; connecting..."
             connect()
         } catch {
@@ -361,7 +427,10 @@ struct ContentView: View {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
         }
-        if object["control"] as? String == nil || object["peers"] != nil || object["services"] != nil || object["lan_routes"] != nil || object["invite"] != nil {
+        if object["invite"] != nil {
+            inviteConfig = config
+            advanced = ""
+        } else if object["control"] as? String == nil || object["peers"] != nil || object["services"] != nil || object["lan_routes"] != nil {
             advanced = config
             return
         }
@@ -378,6 +447,10 @@ struct ContentView: View {
     }
 
     private func buildConfig() throws -> String {
+        if !inviteConfig.isEmpty {
+            _ = try core.validateConfig(inviteConfig)
+            return inviteConfig
+        }
         let trimmed = advanced.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             _ = try core.validateConfig(trimmed)
@@ -426,12 +499,14 @@ struct ContentView: View {
             let config = try buildConfig()
             try core.saveConfig(config)
             message = "Configuring VPN..."
+            starting = true
             vpn.connect(configJSON: config) { error in
                 DispatchQueue.main.async {
+                    starting = false
                     if let error {
                         message = "VPN start failed: \(error.localizedDescription)"
                     } else {
-                        message = "VPN connection requested"
+                        message = ""
                     }
                 }
             }
@@ -441,36 +516,36 @@ struct ContentView: View {
     }
 
     private func refreshExtension() {
+        let id = UUID()
+        requestID = id
+        guard vpn.status == .connected else {
+            snapshot = nil
+            return
+        }
         vpn.sendProviderMessage("status") { data in
-            var text = "extension did not respond"
-            if let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                text = (object["state"] as? String) ?? "status unavailable"
-                if let peers = object["peers"] as? [[String: Any]] {
-                    for peer in peers {
-                        let pname = peer["name"] as? String ?? "peer"
-                        let path = peer["path"] as? String ?? ""
-                        text += "\n\(pname): \(path)"
-                    }
-                }
-                if let error = object["error"] as? String, !error.isEmpty {
-                    text += "\nerror: \(error)"
-                }
+            let response = TunnelSnapshot.decode(data)
+            DispatchQueue.main.async {
+                guard requestID == id, vpn.status == .connected else { return }
+                snapshot = response
             }
-            vpn.sendProviderMessage("logs") { logData in
-                var logText = ""
-                if let logData,
-                   let object = try? JSONSerialization.jsonObject(with: logData) as? [String: Any],
-                   let entries = object["entries"] as? [[String: Any]] {
-                    logText = entries.map { entry in
-                        let time = entry["time"] as? String ?? ""
-                        let level = entry["level"] as? String ?? ""
-                        let line = entry["message"] as? String ?? entry["line"] as? String ?? ""
-                        return "\(time) \(level) \(line)"
-                    }.joined(separator: "\n")
-                }
-                DispatchQueue.main.async {
-                    logs = "\(text)\n\n\(logText)"
-                }
+        }
+    }
+
+    private func refreshLogs() {
+        vpn.sendProviderMessage("logs") { data in
+            var text = "Extension logs unavailable"
+            if let data,
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let entries = object["entries"] as? [[String: Any]] {
+                text = entries.map { entry in
+                    let time = entry["time"] as? String ?? ""
+                    let level = entry["level"] as? String ?? ""
+                    let line = entry["message"] as? String ?? entry["line"] as? String ?? ""
+                    return "\(time) \(level) \(line)"
+                }.joined(separator: "\n")
+            }
+            DispatchQueue.main.async {
+                if vpn.status == .connected { logs = text }
             }
         }
     }

@@ -1,4 +1,4 @@
-# ltmesh iOS 客户端（P4C）
+# ltmesh iOS 客户端（P6B 界面，P4C 架构）
 
 P4C 实现个人使用的 iOS 客户端：SwiftUI App + PacketTunnel NetworkExtension，Go 核心编译为 iOS static c-archive，由 Swift 直接静态链接。目标是 TrollStore 可安装 IPA，并可选提供用户自带企业证书签名路径；不做 App Store、TestFlight、产品化发布或 macOS 桌面客户端。
 
@@ -69,9 +69,9 @@ C API 构建与符号检查由 workflow 执行（`nm -gU` 检查 `ltmesh_engine_
 
 - App Group：`group.com.ltmesh.ios`。路径 `identity.json`、`config.json`，0600。
 - App 通过 Go c-archive 初始化身份、校验/保存配置、显示公钥/状态；App 不启动 core、不建立 TUN。
-- Extension 的 `providerConfiguration` 传配置 JSON（仅 public key/地址/路由，无身份私钥）；App Group 是主路径。
+- Extension 的 `providerConfiguration` 传配置 JSON（无身份私钥）；App Group 是主路径。
 - 如果 TrollStore 上 App Group 容器不可用，Extension 记录错误并使用 `providerConfiguration` 的配置 + Extension 自己的 identity 容器（通过 `FileManager` 的 applicationSupport 路径），App 也会显示 warning；不会静默丢失配置。此时 App 与 Extension 的身份可能不同，需要在设备上查明并让 control 成员使用 Extension 公钥；该 fallback 尚未在真实设备上验证。
-- `NETunnelProviderProtocol.providerConfiguration` 中不放私钥、token 或 E2E 密钥。
+- `NETunnelProviderProtocol.providerConfiguration` 不含身份私钥或 E2E 密钥。自 P5B 起，导入邀请的配置 JSON **含 invite token**，会由原有保存流程写入配置文件并传入 `providerConfiguration`。不要分享配置、邀请链接或包含它们的截图；P6B 的界面隐藏不等于删除已保存的 token。
 
 ## 5. TrollStore 签名
 
@@ -145,3 +145,11 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 - 导入后在 App 内只显示直接状态；邀请 token 不写日志。已存在成员的失效/已用邀请由 control `Join` 按已授权成员处理；仍会走系统 VPN 授权。
 - 本阶段只完成 Swift 源码接入和 Go 侧 profile/control 测试；尚未通过 GitHub Actions 重新构建/签名 IPA，也未在 iPhone 上执行一键入网实机验收。不得将源码接入声明为真机通过。
 - P5.1 修订：join profile 的 `force_relay` 现在是可选字段，缺省 false；导入不再自动强制 relay。App 重连通过 `control.AcquireOrJoin` 优先 `Acquire`，仅在 unauthorized 时回退 `Join`；邀请失效不影响已加入成员。P5.1 iOS CI 构建与真机一键入网验收仍待完成，旧 P4C 结果不能当作 P5B 通过。
+
+## 10. P6B SwiftUI 首页与设置
+
+- 首页使用系统蓝色、动态分组背景、16 pt 卡片圆角和 8 pt 间距网格。顶部主按钮随系统 VPN 状态切换 Connect / Disconnect；系统 VPN 与扩展 Core 状态分别显示。
+- 连接后，点刷新按钮、返回前台或在前台每 15 秒读取扩展 `status`。Virtual IP 是实际地址而非用户填写的首选值；Control / lease 展示网络和快照中的剩余秒数，静态模式显示 Static。当前扩展不单独返回 `control_connected`，不能据此判断 control 实时连通性。Peers / relay 显示在线数/总数以及实际走 relay 的在线数，不将 Force relay 开关当作实际路径。断开后清空快照；无响应时显示不可用。
+- One-click join 支持粘贴邀请链接或由系统打开 `ltmesh://join?profile=...`，不集成扫码或相机权限。保留 P5B 验证、保存、自动发起连接及系统授权流程。粘贴字段掩码显示，导入配置不回填到 JSON 编辑器；如需手工修改，断开后点 Switch to manual settings，再保存或连接（手工表单不带邀请）。
+- Settings 下的 Identity 只展示公钥并可设置节点名；Network 配置 control、网络、地址和 rendezvous/relay；Routes 设置 Force relay 并列出运行中的 peer、路径及授权 LAN 前缀；Advanced JSON 非空时覆盖手工表单；Logs → Refresh extension logs 按需获取扩展脱敏日志，不随状态轮询读取。
+- **验证边界**：Windows 上通过 App 三个 Swift 文件的 Tree-sitter 语法解析、两份 Info.plist 和两份 entitlements 的 plist 解析、URL scheme、App Group、PacketTunnel 权限、导入与连接入口静态检查。语法解析不做 Swift 类型检查。此轮未在 macOS 编译、签名或安装；P4C 的历史记录不代表本版通过。推送后需用 iOS workflow 构建，并在真机复核冷/热启动链接、粘贴入网、系统 VPN 授权、断开重连、租约更新、静态模式、路由与日志、深浅色及大字号布局。
