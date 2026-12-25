@@ -157,6 +157,9 @@ func isErrorCode(err error, code string) bool {
 	return errors.As(err, &controlErr) && controlErr.Code == code
 }
 
+// IsUnauthorized reports whether err is the control unauthorized-member error.
+func IsUnauthorized(err error) bool { return isErrorCode(err, ErrorUnauthorized) }
+
 // WriteMessage writes one length-prefixed JSON control message.
 func WriteMessage(w io.Writer, msg Message) error {
 	data, err := json.Marshal(msg)

@@ -35,6 +35,7 @@ type Profile struct {
 	ServerKey  string `json:"server_key,omitempty"`
 	Relay      string `json:"relay,omitempty"`
 	RelayKey   string `json:"relay_key,omitempty"`
+	ForceRelay bool   `json:"force_relay,omitempty"`
 	Invite     string `json:"invite"`
 	Name       string `json:"name,omitempty"`
 }

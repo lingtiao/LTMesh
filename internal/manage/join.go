@@ -30,7 +30,7 @@ func (m *Manager) JoinInvite(link string) (ConfigView, error) {
 		ServerKey:  profile.ServerKey,
 		Relay:      profile.Relay,
 		RelayKey:   profile.RelayKey,
-		ForceRelay: profile.Relay != "",
+		ForceRelay: profile.ForceRelay,
 	}
 	data, err := json.MarshalIndent(&cfg, "", "  ")
 	if err != nil {

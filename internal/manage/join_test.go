@@ -55,7 +55,7 @@ func TestJoinInviteSavesConfigAndStartsCore(t *testing.T) {
 	}
 	mu.Lock()
 	if starts != 1 || started.Control != profile.Control || started.Invite != profile.Invite ||
-		started.Relay != profile.Relay || started.RelayKey != profile.RelayKey || !started.ForceRelay {
+		started.Relay != profile.Relay || started.RelayKey != profile.RelayKey || started.ForceRelay {
 		t.Fatalf("started config/starts = %+v / %d", started, starts)
 	}
 	mu.Unlock()

@@ -309,7 +309,9 @@ struct ContentView: View {
             if !relay.isEmpty {
                 config["relay"] = relay
                 config["relay_key"] = relayKey
-                config["force_relay"] = true
+                if (profile["force_relay"] as? NSNumber)?.boolValue == true {
+                    config["force_relay"] = true
+                }
             }
             let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
             guard let text = String(data: data, encoding: .utf8) else {

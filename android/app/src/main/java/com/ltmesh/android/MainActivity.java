@@ -293,7 +293,9 @@ public class MainActivity extends Activity {
         if (!relay.isEmpty()) {
             config.put("relay", relay);
             config.put("relay_key", profile.optString("relay_key", ""));
-            config.put("force_relay", true);
+            if (profile.optBoolean("force_relay", false)) {
+                config.put("force_relay", true);
+            }
         }
         String rendezvous = profile.optString("rendezvous", "");
         if (!rendezvous.isEmpty()) {

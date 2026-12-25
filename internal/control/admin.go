@@ -38,6 +38,7 @@ type AdminOptions struct {
 	RelayKey       string
 	Rendezvous     string
 	ServerKey      string
+	ForceRelay     bool
 	AdminTokenFile string
 }
 
@@ -131,6 +132,9 @@ func (s *Server) StartAdmin(opts AdminOptions) (*AdminServer, error) {
 	mux.HandleFunc("GET /{$}", a.handleIndex)
 	mux.HandleFunc("GET /admin.js", a.handleAdminJS)
 	mux.HandleFunc("GET /admin.css", a.handleAdminCSS)
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/health", a.handleHealth)
 	mux.HandleFunc("GET /api/status", a.auth(a.handleStatus))
 	mux.HandleFunc("GET /api/networks/{id}", a.auth(a.handleNetwork))
@@ -254,6 +258,7 @@ type adminAdvertised struct {
 	RelayKey   string `json:"relay_key,omitempty"`
 	Rendezvous string `json:"rendezvous,omitempty"`
 	ServerKey  string `json:"server_key,omitempty"`
+	ForceRelay bool   `json:"force_relay,omitempty"`
 }
 
 type adminNetworkSummary struct {
@@ -316,7 +321,7 @@ func (a *AdminServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"public_key": a.server.identity.PublicKeyHex(),
 		"advertised": adminAdvertised{
 			Control: a.opts.PublicControl, Relay: a.opts.Relay, RelayKey: a.opts.RelayKey,
-			Rendezvous: a.opts.Rendezvous, ServerKey: a.opts.ServerKey,
+			Rendezvous: a.opts.Rendezvous, ServerKey: a.opts.ServerKey, ForceRelay: a.opts.ForceRelay,
 		},
 		"networks": networks,
 		"now":      now,
@@ -433,7 +438,7 @@ func (a *AdminServer) handleCreateInvite(w http.ResponseWriter, r *http.Request)
 		V: joinprofile.Version, Network: network,
 		Control: a.opts.PublicControl, ControlKey: a.server.identity.PublicKeyHex(),
 		Rendezvous: a.opts.Rendezvous, ServerKey: a.opts.ServerKey,
-		Relay: a.opts.Relay, RelayKey: a.opts.RelayKey,
+		Relay: a.opts.Relay, RelayKey: a.opts.RelayKey, ForceRelay: a.opts.ForceRelay,
 		Invite: strings.Repeat("x", 43), Name: request.Name,
 	}
 	if err := testProfile.Validate(); err != nil {
@@ -449,7 +454,7 @@ func (a *AdminServer) handleCreateInvite(w http.ResponseWriter, r *http.Request)
 		V: joinprofile.Version, Network: network,
 		Control: a.opts.PublicControl, ControlKey: a.server.identity.PublicKeyHex(),
 		Rendezvous: a.opts.Rendezvous, ServerKey: a.opts.ServerKey,
-		Relay: a.opts.Relay, RelayKey: a.opts.RelayKey,
+		Relay: a.opts.Relay, RelayKey: a.opts.RelayKey, ForceRelay: a.opts.ForceRelay,
 		Invite: token, Name: request.Name,
 	}
 	link, err := profile.Link()

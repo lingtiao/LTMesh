@@ -170,6 +170,47 @@ func TestRemovedMemberCannotRejoinWithOldInvite(t *testing.T) {
 	}
 }
 
+func TestAcquireOrJoinPrefersAcquireAfterInviteInvalid(t *testing.T) {
+	ctx := testContext(t)
+	owner := mustIdentity(t)
+	joiner := mustIdentity(t)
+	statePath := t.TempDir() + "/control-state.json"
+	cfg := testControlConfig(300, owner)
+	srv := newControlServer(t, cfg, statePath)
+	view, token, err := srv.CreateInvite("net-a", "reconnect-node", time.Hour, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := dialTestClient(t, srv, joiner)
+	if _, _, err := AcquireOrJoin(ctx, client, "net-a", "", token); err != nil {
+		t.Fatalf("initial AcquireOrJoin: %v", err)
+	}
+	if err := srv.RevokeInvite("net-a", view.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AcquireOrJoin(ctx, client, "net-a", "", token); err != nil {
+		t.Fatalf("reconnect after invite revoke: %v", err)
+	}
+	srv.mu.Lock()
+	srv.networks["net-a"].invites[view.ID].expiresAt = time.Now().Add(-time.Second)
+	srv.mu.Unlock()
+	if _, _, err := AcquireOrJoin(ctx, client, "net-a", "", token); err != nil {
+		t.Fatalf("reconnect after invite expiry: %v", err)
+	}
+	if err := srv.RemoveMember("net-a", joiner.PublicKeyHex()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AcquireOrJoin(ctx, client, "net-a", "", token); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed member AcquireOrJoin = %v, want unauthorized", err)
+	}
+	if err := srv.AddMember("net-a", "reconnect-node", joiner.PublicKeyHex()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AcquireOrJoin(ctx, client, "net-a", "", token); err != nil {
+		t.Fatalf("restored member AcquireOrJoin: %v", err)
+	}
+}
+
 func TestInviteRevokeAndExpiry(t *testing.T) {
 	ctx := testContext(t)
 	owner := mustIdentity(t)

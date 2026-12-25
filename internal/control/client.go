@@ -163,6 +163,21 @@ func (c *Client) Join(ctx context.Context, network, invite string) (Lease, []Mem
 	return c.parseLeaseResponse(network, resp)
 }
 
+// AcquireOrJoin prefers Acquire for already-authorized principals and only
+// falls back to Join with an invite when the control service explicitly
+// reports an unauthorized member. This keeps reconnects independent of invite
+// expiry/use/revocation while still allowing one-click initial onboarding.
+func AcquireOrJoin(ctx context.Context, c *Client, network, preferredVirtualIP, invite string) (Lease, []Member, error) {
+	lease, members, err := c.Acquire(ctx, network, preferredVirtualIP)
+	if err == nil {
+		return lease, members, nil
+	}
+	if invite == "" || !IsUnauthorized(err) {
+		return Lease{}, nil, err
+	}
+	return c.Join(ctx, network, invite)
+}
+
 // Renew extends the current lease and refreshes the authorized member list.
 func (c *Client) Renew(ctx context.Context, network string) (Lease, []Member, error) {
 	resp, err := c.request(ctx, Message{

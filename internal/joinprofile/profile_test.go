@@ -21,12 +21,13 @@ func testProfile(t *testing.T) Profile {
 		V: Version, Network: "net-a",
 		Control: "198.51.100.10:7780", ControlKey: controlID.PublicKeyHex(),
 		Relay: "198.51.100.10:7779", RelayKey: relayID.PublicKeyHex(),
-		Invite: strings.Repeat("a", 43), Name: "phone",
+		ForceRelay: false, Invite: strings.Repeat("a", 43), Name: "phone",
 	}
 }
 
 func TestProfileLinkRoundTrip(t *testing.T) {
 	profile := testProfile(t)
+	profile.ForceRelay = true
 	link, err := profile.Link()
 	if err != nil {
 		t.Fatalf("Link: %v", err)
@@ -39,7 +40,7 @@ func TestProfileLinkRoundTrip(t *testing.T) {
 		t.Fatalf("ParseLink: %v", err)
 	}
 	if parsed.Control != profile.Control || parsed.RelayKey != profile.RelayKey ||
-		parsed.Invite != profile.Invite || parsed.Name != profile.Name || parsed.Network != "net-a" {
+		parsed.Invite != profile.Invite || parsed.Name != profile.Name || parsed.Network != "net-a" || !parsed.ForceRelay {
 		t.Fatalf("round trip mismatch: %+v", parsed)
 	}
 	// Bare base64url paste is accepted as a convenience.

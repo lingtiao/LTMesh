@@ -36,6 +36,7 @@ func run() error {
 	advertiseRelayKey := flag.String("advertise-relay-key", "", "relay public key embedded in join links")
 	advertiseRendezvous := flag.String("advertise-rendezvous", "", "public rendezvous host:port embedded in join links")
 	advertiseServerKey := flag.String("advertise-server-key", "", "rendezvous public key embedded in join links")
+	advertiseForceRelay := flag.Bool("advertise-force-relay", false, "require clients from join links to force relay (default: prefer direct, fall back to relay)")
 	printKey := flag.Bool("print-key", false, "print public key and exit")
 	versionFlag := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
@@ -83,6 +84,7 @@ func run() error {
 			PublicControl: *advertiseControl,
 			Relay:         *advertiseRelay, RelayKey: *advertiseRelayKey,
 			Rendezvous: *advertiseRendezvous, ServerKey: *advertiseServerKey,
+			ForceRelay: *advertiseForceRelay,
 		})
 		if err != nil {
 			return err
