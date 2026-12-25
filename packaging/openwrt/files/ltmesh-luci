@@ -10,8 +10,8 @@ CFG=
 JOIN_FILE=
 
 cleanup() {
-	[ -n "$CFG" ] && rm -f "$CFG"
-	[ -n "$JOIN_FILE" ] && rm -f "$JOIN_FILE"
+	if [ -n "$CFG" ]; then rm -f "$CFG"; fi
+	if [ -n "$JOIN_FILE" ]; then rm -f "$JOIN_FILE"; fi
 }
 trap cleanup EXIT HUP INT TERM
 
