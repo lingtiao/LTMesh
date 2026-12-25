@@ -133,6 +133,43 @@ func TestInviteConcurrentUseAndFailureNoConsume(t *testing.T) {
 	_ = token2
 }
 
+func TestRemovedMemberCannotRejoinWithOldInvite(t *testing.T) {
+	ctx := testContext(t)
+	owner := mustIdentity(t)
+	joiner := mustIdentity(t)
+	statePath := t.TempDir() + "/control-state.json"
+	cfg := testControlConfig(300, owner)
+	srv := newControlServer(t, cfg, statePath)
+	view, token, err := srv.CreateInvite("net-a", "rejoin-target", time.Hour, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := dialTestClient(t, srv, joiner)
+	if _, _, err := client.Join(ctx, "net-a", token); err != nil {
+		t.Fatalf("initial Join: %v", err)
+	}
+	if err := srv.RemoveMember("net-a", joiner.PublicKeyHex()); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+	if _, _, err := client.Join(ctx, "net-a", token); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed member rejoin error = %v, want %s", err, ErrorUnauthorized)
+	}
+	for _, inv := range srv.ListInvites("net-a") {
+		if inv.ID == view.ID && inv.Uses != 1 {
+			t.Fatalf("rejoin attempt changed uses = %d, want 1", inv.Uses)
+		}
+	}
+	if _, _, err := client.Acquire(ctx, "net-a", ""); errorCode(err) != ErrorUnauthorized {
+		t.Fatalf("removed member Acquire error = %v", err)
+	}
+	if err := srv.AddMember("net-a", "rejoin-target", joiner.PublicKeyHex()); err != nil {
+		t.Fatalf("AddMember restore: %v", err)
+	}
+	if _, _, err := client.Acquire(ctx, "net-a", ""); err != nil {
+		t.Fatalf("restored member Acquire: %v", err)
+	}
+}
+
 func TestInviteRevokeAndExpiry(t *testing.T) {
 	ctx := testContext(t)
 	owner := mustIdentity(t)

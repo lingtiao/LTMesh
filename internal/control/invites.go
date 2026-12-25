@@ -232,6 +232,11 @@ func (s *Server) join(pubHex, network, token string) (*lease, time.Duration, []M
 	if !ok {
 		return nil, 0, nil, errorMessage(ErrorNetworkNotFound, "network is not configured")
 	}
+	if _, revoked := netState.revoked[pubHex]; revoked {
+		// Removing a member creates a tombstone that an old invite must not
+		// clear. Only an explicit admin AddMember/restore can lift it.
+		return nil, 0, nil, errorMessage(ErrorUnauthorized, "member has been removed from this network")
+	}
 	if _, authorized := netState.parsed.members[pubHex]; authorized {
 		// An existing member never consumes an invite, even if the supplied
 		// token is stale, expired, revoked or already exhausted.
