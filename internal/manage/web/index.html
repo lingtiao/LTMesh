@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ltmesh management</title>
+<title>LTMesh 节点管理</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,133 +12,133 @@
 </defs></svg>
 <div id="login-panel" class="login-panel">
   <form id="login-form" class="login-card card">
-    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>ltmesh</div>
-    <h1>Node management</h1>
-    <p class="muted">Sign in with the management token from this node. The default file is <code>&lt;state-dir&gt;/management.token</code>.</p>
-    <label>Management token<input id="token-input" type="password" autocomplete="off" spellcheck="false" required></label>
-    <button type="submit" class="primary">Sign in</button>
+    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>LTMesh</div>
+    <h1>节点管理</h1>
+    <p class="muted">使用本节点的管理 token 登录，默认文件为 <code>&lt;state-dir&gt;/management.token</code>.</p>
+    <label>管理 token<input id="token-input" type="password" autocomplete="off" spellcheck="false" required></label>
+    <button type="submit" class="primary">登录</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </div>
 <div id="app" hidden>
   <header>
-    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>ltmesh</div>
-    <div class="actions"><span class="muted" id="app-version"></span><button id="logout-button">Sign out</button></div>
+    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>LTMesh</div>
+    <div class="actions"><span class="muted" id="app-version"></span><button id="logout-button">退出登录</button></div>
   </header>
-  <nav aria-label="Sections">
-    <button class="tab" data-tab="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</button>
-    <button class="tab" data-tab="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Status</button>
-    <button class="tab" data-tab="config"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z"/></svg>Configuration</button>
-    <button class="tab" data-tab="peers"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21v-3q0-5 6-5t6 5v3M9 3a4 4 0 1 0 .01 0M16 4q6 3 0 7M17 14q4 0 4 6"/></svg>Peers</button>
-    <button class="tab" data-tab="services"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v7H3zM3 14h18v7H3zM7 6v1m0 10v1"/></svg>Services</button>
-    <button class="tab" data-tab="routes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6H9zM3 16h6v6H3zM15 16h6v6h-6zM12 9v4M6 16v-3h12v3"/></svg>LAN routes</button>
-    <button class="tab" data-tab="logs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"/></svg>Logs</button>
-    <button class="tab" data-tab="join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>One-click join</button>
+  <nav aria-label="功能分区">
+    <button class="tab" data-tab="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>概览</button>
+    <button class="tab" data-tab="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>状态</button>
+    <button class="tab" data-tab="config"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z"/></svg>配置</button>
+    <button class="tab" data-tab="peers"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21v-3q0-5 6-5t6 5v3M9 3a4 4 0 1 0 .01 0M16 4q6 3 0 7M17 14q4 0 4 6"/></svg>对端</button>
+    <button class="tab" data-tab="services"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v7H3zM3 14h18v7H3zM7 6v1m0 10v1"/></svg>服务</button>
+    <button class="tab" data-tab="routes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6H9zM3 16h6v6H3zM15 16h6v6h-6zM12 9v4M6 16v-3h12v3"/></svg>LAN 路由</button>
+    <button class="tab" data-tab="logs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"/></svg>日志</button>
+    <button class="tab" data-tab="join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>一键加入</button>
   </nav>
   <main>
-    <div class="panel-head"><h1 id="page-title" tabindex="-1">Overview</h1><span id="updated" class="muted"></span></div>
+    <div class="panel-head"><h1 id="page-title" tabindex="-1">概览</h1><span id="updated" class="muted"></span></div>
     <p id="status-message" role="status" class="message"></p>
     <section id="overview-panel" class="panel">
       <article class="card hero">
-        <div class="panel-head"><div><div class="eyebrow">Local node</div><h2 id="node-heading"></h2></div><span class="pill" id="core-summary"></span></div>
+        <div class="panel-head"><div><div class="eyebrow">本节点</div><h2 id="node-heading"></h2></div><span class="pill" id="core-summary"></span></div>
         <div class="metrics">
-          <div>Virtual IP<strong id="summary-ip" class="mono"></strong></div>
-          <div>Network<strong id="summary-network"></strong></div>
-          <div>Connected peers<strong id="summary-peers"></strong></div>
-          <div>Control plane<strong id="summary-control"></strong></div>
+          <div>虚拟 IP<strong id="summary-ip" class="mono"></strong></div>
+          <div>网络<strong id="summary-network"></strong></div>
+          <div>已连接对端<strong id="summary-peers"></strong></div>
+          <div>控制面<strong id="summary-control"></strong></div>
         </div>
         <div class="actions">
-          <button id="start-button" class="primary">Start core</button>
-          <button id="restart-button">Restart core</button>
-          <button id="stop-button" class="danger">Stop core</button>
+          <button id="start-button" class="primary">启动核心</button>
+          <button id="restart-button">重启核心</button>
+          <button id="stop-button" class="danger">停止核心</button>
         </div>
       </article>
       <div class="cards">
-        <article class="card"><h3>Traffic</h3><dl><dt>Sent</dt><dd id="summary-tx"></dd><dt>Received</dt><dd id="summary-rx"></dd><dt>Unknown drops</dt><dd id="status-unknown-drops"></dd></dl></article>
-        <article class="card"><h3>Connections</h3><dl><dt>Direct</dt><dd id="direct-count"></dd><dt>Relay</dt><dd id="relay-count"></dd><dt>Offline</dt><dd id="offline-count"></dd></dl></article>
+        <article class="card"><h3>流量</h3><dl><dt>发送</dt><dd id="summary-tx"></dd><dt>接收</dt><dd id="summary-rx"></dd><dt>未知丢包</dt><dd id="status-unknown-drops"></dd></dl></article>
+        <article class="card"><h3>连接</h3><dl><dt>直连</dt><dd id="direct-count"></dd><dt>中继</dt><dd id="relay-count"></dd><dt>离线</dt><dd id="offline-count"></dd></dl></article>
       </div>
-      <article class="card panel-head"><div><h3>Join a network</h3><p class="muted">Import an invite without changing this node’s identity.</p></div><button data-open="join" class="primary">Import invite</button></article>
+      <article class="card panel-head"><div><h3>加入网络</h3><p class="muted">导入邀请，不改变本节点身份。</p></div><button data-open="join" class="primary">导入邀请</button></article>
     </section>
     <section id="status-panel" class="panel" hidden>
       <div class="grid cards">
-        <article class="card"><h3>Identity</h3><dl><dt>Name</dt><dd id="status-name">-</dd><dt>Public key</dt><dd id="status-public-key" class="mono wrap">-</dd><dt>Virtual IP</dt><dd id="status-virtual-ip">-</dd><dt>Mode</dt><dd id="status-mode">-</dd></dl></article>
-        <article class="card"><h3>Core</h3><dl><dt>State</dt><dd id="status-core-state">-</dd><dt>Started</dt><dd id="status-started">-</dd><dt>Last action</dt><dd id="status-last-action">-</dd><dt>Last error</dt><dd id="status-last-error" class="error wrap">-</dd></dl></article>
-        <article class="card"><h3>Control plane</h3><dl><dt>Enabled</dt><dd id="status-control-enabled">-</dd><dt>Connected</dt><dd id="status-control-connected">-</dd><dt>Network</dt><dd id="status-control-network">-</dd><dt>Lease</dt><dd id="status-lease">-</dd><dt>TTL remaining</dt><dd id="status-ttl">-</dd></dl></article>
-        <article class="card"><h3>Configuration</h3><dl><dt>Path</dt><dd id="status-config-path" class="mono wrap">-</dd><dt>Exists</dt><dd id="status-config-exists">-</dd><dt>Error</dt><dd id="status-config-error" class="error wrap">-</dd><dt>Version</dt><dd id="status-version">-</dd></dl></article>
+        <article class="card"><h3>身份</h3><dl><dt>名称</dt><dd id="status-name">-</dd><dt>公钥</dt><dd id="status-public-key" class="mono wrap">-</dd><dt>虚拟 IP</dt><dd id="status-virtual-ip">-</dd><dt>模式</dt><dd id="status-mode">-</dd></dl></article>
+        <article class="card"><h3>核心</h3><dl><dt>状态</dt><dd id="status-core-state">-</dd><dt>启动时间</dt><dd id="status-started">-</dd><dt>最近操作</dt><dd id="status-last-action">-</dd><dt>最近错误</dt><dd id="status-last-error" class="error wrap">-</dd></dl></article>
+        <article class="card"><h3>控制面</h3><dl><dt>已启用</dt><dd id="status-control-enabled">-</dd><dt>已连接</dt><dd id="status-control-connected">-</dd><dt>网络</dt><dd id="status-control-network">-</dd><dt>租约</dt><dd id="status-lease">-</dd><dt>剩余 TTL</dt><dd id="status-ttl">-</dd></dl></article>
+        <article class="card"><h3>配置</h3><dl><dt>路径</dt><dd id="status-config-path" class="mono wrap">-</dd><dt>存在</dt><dd id="status-config-exists">-</dd><dt>错误</dt><dd id="status-config-error" class="error wrap">-</dd><dt>版本</dt><dd id="status-version">-</dd></dl></article>
       </div>
     </section>
     <section id="peers-panel" class="panel" hidden>
-      <article class="card"><div class="panel-head"><h3>Peers · <span id="peers-count"></span></h3><button data-open="config" data-editor="config-peers">Edit configuration</button></div>
-        <div class="table-wrap"><table><thead><tr><th>Name</th><th>Virtual IP</th><th>Public key</th><th>Path</th><th>Connected</th><th>TX</th><th>RX</th><th>Drops</th><th>LAN routes</th></tr></thead><tbody id="status-peers"></tbody></table></div>
+      <article class="card"><div class="panel-head"><h3>对端 · <span id="peers-count"></span></h3><button data-open="config" data-editor="config-peers">编辑配置</button></div>
+        <div class="table-wrap"><table><thead><tr><th>名称</th><th>虚拟 IP</th><th>公钥</th><th>路径</th><th>已连接</th><th>发送</th><th>接收</th><th>丢包</th><th>LAN 路由</th></tr></thead><tbody id="status-peers"></tbody></table></div>
       </article>
     </section>
     <section id="services-panel" class="panel" hidden>
-      <article class="card"><div class="panel-head"><h3>Published services · <span id="services-count"></span></h3><button data-open="config" data-editor="config-services">Edit configuration</button></div>
-        <div class="table-wrap"><table><thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Allowed peers</th></tr></thead><tbody id="status-services"></tbody></table></div>
+      <article class="card"><div class="panel-head"><h3>已发布服务 · <span id="services-count"></span></h3><button data-open="config" data-editor="config-services">编辑配置</button></div>
+        <div class="table-wrap"><table><thead><tr><th>名称</th><th>协议</th><th>端口</th><th>允许的对端</th></tr></thead><tbody id="status-services"></tbody></table></div>
       </article>
     </section>
     <section id="routes-panel" class="panel" hidden>
-      <article class="card"><div class="panel-head"><h3>LAN routes (gateway) · <span id="routes-count"></span></h3><button data-open="config" data-editor="config-routes">Edit configuration</button></div>
-        <div class="table-wrap"><table><thead><tr><th>Name</th><th>CIDR</th><th>Masquerade</th><th>Allowed peers</th></tr></thead><tbody id="status-routes"></tbody></table></div>
+      <article class="card"><div class="panel-head"><h3>LAN 路由（网关）· <span id="routes-count"></span></h3><button data-open="config" data-editor="config-routes">编辑配置</button></div>
+        <div class="table-wrap"><table><thead><tr><th>名称</th><th>CIDR</th><th>NAT 伪装</th><th>允许的对端</th></tr></thead><tbody id="status-routes"></tbody></table></div>
       </article>
-      <p class="muted">Linux gateway forwarding requires iptables and root or CAP_NET_ADMIN. Windows forwarding and NAT are not supported.</p>
+      <p class="muted">Linux 网关转发需要 iptables 以及 root 或 CAP_NET_ADMIN；Windows 不支持转发/NAT。</p>
     </section>
     <section id="join-panel" class="panel" hidden>
-      <article class="card"><h3>Import an invite</h3>
-        <p class="muted">Paste a join link or profile from your network administrator. This replaces the current configuration and starts or restarts the core. Your node identity stays the same.</p>
-        <label>Invite link or profile<input id="invite-link-input" type="password" spellcheck="false" autocomplete="off" placeholder="ltmesh://join?profile=…"></label>
-        <div class="actions"><button id="join-button" class="primary">Import invite and start</button></div>
+      <article class="card"><h3>导入邀请</h3>
+        <p class="muted">粘贴管理员提供的加入链接或 profile。此操作会替换当前配置并启动或重启核心，节点身份保持不变。</p>
+        <label>邀请链接或 profile<input id="invite-link-input" type="password" spellcheck="false" autocomplete="off" placeholder="ltmesh://join?profile=…"></label>
+        <div class="actions"><button id="join-button" class="primary">导入邀请 and start</button></div>
         <p id="invite-message" class="message" role="status"></p>
       </article>
     </section>
     <section id="config-panel" class="panel" hidden>
-      <div class="panel-head"><span id="config-source" class="muted"></span><button id="refresh-config-button">Reload from disk</button></div>
+      <div class="panel-head"><span id="config-source" class="muted"></span><button id="refresh-config-button">从磁盘重新加载</button></div>
       <div id="structured-config">
-        <fieldset><legend>Basic configuration</legend><div class="form-grid">
-          <label>Mode<select id="cfg-mode"><option value="control">control (auto IP)</option><option value="static">static peers</option></select></label>
-          <label>Name<input id="cfg-name" type="text" maxlength="64" autocomplete="off"></label>
-          <label>Virtual IP<input id="cfg-virtual-ip" type="text" placeholder="10.200.0.10 (optional in control mode)"></label>
-          <label class="control">Control server<input id="cfg-control" type="text" placeholder="203.0.113.10:7780"></label>
-          <label class="control">Control public key<input id="cfg-control-key" type="text" class="mono"></label>
-          <label class="control">Network<input id="cfg-network" type="text" placeholder="net-a"></label>
-          <label class="control">Preferred virtual IP<input id="cfg-preferred-vip" type="text"></label>
+        <fieldset><legend>基础配置</legend><div class="form-grid">
+          <label>模式<select id="cfg-mode"><option value="control">控制面（自动 IP）</option><option value="static">静态对端</option></select></label>
+          <label>名称<input id="cfg-name" type="text" maxlength="64" autocomplete="off"></label>
+          <label>虚拟 IP<input id="cfg-virtual-ip" type="text" placeholder="10.200.0.10 (optional in control mode)"></label>
+          <label class="control">控制面地址<input id="cfg-control" type="text" placeholder="203.0.113.10:7780"></label>
+          <label class="control">控制面公钥<input id="cfg-control-key" type="text" class="mono"></label>
+          <label class="control">网络<input id="cfg-network" type="text" placeholder="net-a"></label>
+          <label class="control">首选虚拟 IP<input id="cfg-preferred-vip" type="text"></label>
         </div></fieldset>
-        <details><summary>Transport and gateway settings</summary><div class="form-grid">
-          <label>Rendezvous<input id="cfg-rendezvous" type="text" placeholder="203.0.113.10:7778"></label>
-          <label>Rendezvous public key<input id="cfg-server-key" type="text" class="mono"></label>
-          <label>Relay<input id="cfg-relay" type="text" placeholder="203.0.113.10:7779"></label>
-          <label>Relay public key<input id="cfg-relay-key" type="text" class="mono"></label>
+        <details><summary>传输与网关设置</summary><div class="form-grid">
+          <label>Rendezvous（打洞）<input id="cfg-rendezvous" type="text" placeholder="203.0.113.10:7778"></label>
+          <label>Rendezvous 公钥<input id="cfg-server-key" type="text" class="mono"></label>
+          <label>中继<input id="cfg-relay" type="text" placeholder="203.0.113.10:7779"></label>
+          <label>中继公钥<input id="cfg-relay-key" type="text" class="mono"></label>
           <label>TUN<input id="cfg-tun" type="text" placeholder="ltmesh0"></label>
           <label>MTU<input id="cfg-mtu" type="number" min="68" max="4096"></label>
-          <label>UDP listen<input id="cfg-udp-listen" type="text" placeholder="0.0.0.0:0"></label>
-          <label>Rendezvous wait<input id="cfg-rendezvous-wait" type="text" placeholder="30s"></label>
-          <label>Punch timeout<input id="cfg-punch-timeout" type="text" placeholder="20s"></label>
-          <label>Relay wait<input id="cfg-relay-wait" type="text" placeholder="30s"></label>
-          <label class="check"><input id="cfg-force-relay" type="checkbox">Force relay</label>
-          <label>LAN interface (Linux gateway only)<input id="cfg-lan-interface" type="text" placeholder="lan0"></label>
+          <label>UDP 监听<input id="cfg-udp-listen" type="text" placeholder="0.0.0.0:0"></label>
+          <label>Rendezvous 等待<input id="cfg-rendezvous-wait" type="text" placeholder="30s"></label>
+          <label>打洞超时<input id="cfg-punch-timeout" type="text" placeholder="20s"></label>
+          <label>中继等待<input id="cfg-relay-wait" type="text" placeholder="30s"></label>
+          <label class="check"><input id="cfg-force-relay" type="checkbox">强制中继</label>
+          <label>LAN 接口（仅 Linux 网关）<input id="cfg-lan-interface" type="text" placeholder="lan0"></label>
         </div></details>
 
-        <fieldset id="peer-editor"><legend>Peers (static mode)</legend><p class="muted">Control mode gets peers from the control service; use this table for static mode. <code>lan_routes</code> lists LAN CIDRs behind that gateway.</p><button id="add-peer-button" class="secondary" type="button">Add peer</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Public key</th><th>Virtual IP</th><th>Relay</th><th>Force relay</th><th>LAN routes</th><th></th></tr></thead><tbody id="config-peers"></tbody></table></div></fieldset>
+        <fieldset id="peer-editor"><legend>对端（静态模式）</legend><p class="muted">控制面模式从控制服务获取对端；此表用于静态模式。 <code>lan_routes</code> 列出该网关后的 LAN CIDR。</p><button id="add-peer-button" class="secondary" type="button">添加对端</button><div class="table-wrap"><table><thead><tr><th>名称</th><th>公钥</th><th>虚拟 IP</th><th>中继</th><th>强制中继</th><th>LAN 路由</th><th></th></tr></thead><tbody id="config-peers"></tbody></table></div></fieldset>
 
-        <fieldset><legend>Published services</legend><button id="add-service-button" class="secondary" type="button">Add service</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Allowed peers</th><th></th></tr></thead><tbody id="config-services"></tbody></table></div></fieldset>
+        <fieldset><legend>已发布服务</legend><button id="add-service-button" class="secondary" type="button">添加服务</button><div class="table-wrap"><table><thead><tr><th>名称</th><th>协议</th><th>端口</th><th>允许的对端</th><th></th></tr></thead><tbody id="config-services"></tbody></table></div></fieldset>
 
-        <fieldset><legend>LAN gateway routes (Linux gateway only)</legend><p class="muted">Windows does not implement gateway forwarding/NAT. A route CIDR cannot contain the local/peer virtual IP or be 0.0.0.0/0.</p><button id="add-route-button" class="secondary" type="button">Add LAN route</button><div class="table-wrap"><table><thead><tr><th>Name</th><th>CIDR</th><th>Masquerade</th><th>Allowed peers</th><th></th></tr></thead><tbody id="config-routes"></tbody></table></div></fieldset>
+        <fieldset><legend>LAN 网关路由（仅 Linux 网关）</legend><p class="muted">Windows 不实现网关转发/NAT。路由 CIDR 不能包含本地/对端虚拟 IP，也不能是 0.0.0.0/0。</p><button id="add-route-button" class="secondary" type="button">添加 LAN 路由</button><div class="table-wrap"><table><thead><tr><th>名称</th><th>CIDR</th><th>NAT 伪装</th><th>允许的对端</th><th></th></tr></thead><tbody id="config-routes"></tbody></table></div></fieldset>
 
         </div>
-      <details><summary>Advanced JSON</summary><p class="muted">The JSON editor is authoritative when you click Validate or Save. Unknown fields are rejected and never silently dropped.</p><textarea aria-label="Configuration JSON" id="config-json" rows="18" spellcheck="false" class="mono"></textarea><div class="actions"><button id="apply-json-button" class="secondary" type="button">Apply JSON to form</button></div></details>
-      <div class="actions"><button id="validate-button" class="primary" type="button">Validate</button><button id="save-button" class="primary" type="button">Save configuration</button><button id="rollback-button" class="danger" type="button">Restore previous backup</button></div>
+      <details><summary>高级 JSON</summary><p class="muted">点击校验或保存时，JSON 编辑器优先。未知字段会被拒绝，不会被静默丢弃。</p><textarea aria-label="Configuration JSON" id="config-json" rows="18" spellcheck="false" class="mono"></textarea><div class="actions"><button id="apply-json-button" class="secondary" type="button">将 JSON 应用到表单</button></div></details>
+      <div class="actions"><button id="validate-button" class="primary" type="button">校验</button><button id="save-button" class="primary" type="button">保存配置</button><button id="rollback-button" class="danger" type="button">恢复上一份备份</button></div>
       <p id="config-message" class="message" role="status"></p>
-      <details><summary>Windows management settings</summary><div class="form-grid"><label>Windows Wintun DLL path<input id="settings-wintun-dll" type="text" placeholder="C:\Program Files\ltmesh\wintun.dll"></label></div><div class="actions"><button id="save-settings-button" class="secondary" type="button">Save settings</button></div><p class="muted">The DLL is never bundled. Restart the core after changing this setting.</p></details>
+      <details><summary>Windows 管理设置</summary><div class="form-grid"><label>Windows Wintun DLL 路径<input id="settings-wintun-dll" type="text" placeholder="C:\Program Files\ltmesh\wintun.dll"></label></div><div class="actions"><button id="save-settings-button" class="secondary" type="button">保存设置</button></div><p class="muted">DLL 不会随包分发；修改此设置后需重启核心。</p></details>
       <p id="backup-info" class="muted"></p>
     </section>
 
     <section id="logs-panel" class="panel" hidden>
       <article class="card">
-        <div class="actions"><label>Level<select id="logs-level"><option value="all">All</option><option value="info">Info</option><option value="warn">Warning</option><option value="error">Error</option></select></label>
-          <label>Lines<input id="logs-limit" type="number" min="1" max="1000" value="200" required></label>
-          <button id="refresh-logs-button">Refresh</button><button id="copy-logs-button" class="primary">Copy logs</button></div>
-        <p class="muted">Redacted by the node. Up to 1,000 lines, refreshed every 2.5 seconds.</p>
-        <pre id="logs-output" tabindex="0" aria-label="Node logs"></pre>
+        <div class="actions"><label>级别<select id="logs-level"><option value="all">全部</option><option value="info">信息</option><option value="warn">警告</option><option value="error">错误</option></select></label>
+          <label>行数<input id="logs-limit" type="number" min="1" max="1000" value="200" required></label>
+          <button id="refresh-logs-button">刷新</button><button id="copy-logs-button" class="primary">复制日志</button></div>
+        <p class="muted">由节点脱敏；最多 1,000 行，每 2.5 秒刷新。</p>
+        <pre id="logs-output" tabindex="0" aria-label="节点日志"></pre>
       </article>
     </section>
   </main>

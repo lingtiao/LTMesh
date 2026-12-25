@@ -41,7 +41,7 @@
             </intent-filter>
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="ltmesh VPN" />
+                android:value="LTMesh VPN" />
         </service>
 
     </application>

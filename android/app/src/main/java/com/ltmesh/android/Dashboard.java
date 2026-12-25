@@ -35,13 +35,15 @@ final class Dashboard {
             String name = peer.optString("name");
             String path = peer.optBoolean("connected") ? peer.optString("path", "在线") : "离线";
             if ("relay".equals(path)) relay++;
+            if ("relay".equals(path)) path = "中继";
+            else if ("direct".equals(path)) path = "直连";
             nodes.append('\n').append(name).append(" · ").append(peer.optString("virtual_ip")).append(" · ").append(path);
             JSONArray cidrs = peer.optJSONArray("lan_routes");
             for (int j = 0; cidrs != null && j < cidrs.length(); j++) {
                 lans.append(cidrs.optString(j)).append(" · ").append(name).append('\n');
             }
         }
-        peers = (list == null ? 0 : list.length()) + " 个对端  ·  " + relay + " 条中继路径 (relay)" + nodes;
+        peers = (list == null ? 0 : list.length()) + " 个对端  ·  " + relay + " 条中继路径" + nodes;
         routes = lans.length() == 0 ? "暂无对端发布的路由" : lans.toString().trim();
         JSONArray published = connected ? status.optJSONArray("services") : null;
         for (int i = 0; published != null && i < published.length(); i++) {

@@ -57,18 +57,18 @@ async function run(task) {
   busy = true;
   $("error").hidden = true;
   $("app").setAttribute("aria-busy", "true");
-  $("refresh-btn").textContent = "Loading…";
+  $("refresh-btn").textContent = "加载中…";
   $("login-btn").disabled = true;
-  $("login-btn").textContent = "Connecting…";
+  $("login-btn").textContent = "连接中…";
   $("network-detail").inert = true;
   try {
     await task();
   } catch (error) {
     if ($("app").hidden) {
       sessionStorage.removeItem(tokenKey);
-      $("login-error").textContent = "Login failed: " + error.message;
+      $("login-error").textContent = "登录失败：" + error.message;
     } else {
-      $("error").firstElementChild.textContent = error.message + " · Displayed data may be stale.";
+      $("error").firstElementChild.textContent = error.message + " · 当前显示的数据可能已过期。";
       $("error").hidden = false;
       $("error").scrollIntoView({ block: "nearest" });
     }
@@ -76,8 +76,8 @@ async function run(task) {
     busy = false;
     $("network-detail").inert = false;
     $("app").removeAttribute("aria-busy");
-    $("refresh-btn").textContent = "Refresh";
-    $("login-btn").textContent = "Open admin";
+    $("refresh-btn").textContent = "刷新";
+    $("login-btn").textContent = "打开后台";
     $("login-btn").disabled = false;
   }
 }
@@ -89,8 +89,8 @@ function renderNetworks() {
     const open = element("button", n.id, "secondary");
     return [open, n.name || "—", n.cidr, `${n.pool_start}–${n.pool_end}`, n.member_count, n.lease_count, n.invite_count];
   });
-  table("networks", ["Network ID", "Name", "CIDR", "Address pool", "Members", "Leases", "All invites"], rows,
-    query ? "No matching networks. Clear the filter to see all." : "No networks configured.");
+  table("networks", ["网络 ID", "名称", "CIDR", "地址池", "成员", "租约", "全部邀请"], rows,
+    query ? "没有匹配的网络，清空搜索条件查看全部。" : "尚未配置网络。");
   rows.forEach(([button], i) => {
     const row = button.closest("tr");
     const id = matches[i].id;
@@ -109,12 +109,12 @@ function renderNetworks() {
 
 async function refreshStatus() {
   const previous = $("stats").querySelector("strong");
-  if (previous) previous.textContent = "Checking…";
+  if (previous) previous.textContent = "检查中…";
   let status;
   try {
     status = await request("/api/status");
   } catch (error) {
-    if (previous) previous.textContent = "Unavailable";
+    if (previous) previous.textContent = "不可用";
     throw error;
   }
   $("login").hidden = true;
@@ -123,17 +123,17 @@ async function refreshStatus() {
   const adv = status.advertised || {};
   const endpoint = (label, value, key) => {
     const block = element("div");
-    block.append(element("dt", label), element("dd", value || "Not configured"));
-    if (key) block.append(element("small", `Key ${key.slice(0, 16)}…`));
+    block.append(element("dt", label), element("dd", value || "未配置"));
+    if (key) block.append(element("small", `密钥 ${key.slice(0, 16)}…`));
     return block;
   };
-  $("advertised").replaceChildren(endpoint("Control", adv.control), endpoint("Relay", adv.relay, adv.relay_key),
-    endpoint("Rendezvous", adv.rendezvous, adv.server_key), endpoint("force_relay", adv.force_relay ? "On" : "Off"));
-  if (!adv.control) $("advertised").append(element("div", "Set --advertise-control before creating invites."));
+  $("advertised").replaceChildren(endpoint("控制面", adv.control), endpoint("中继", adv.relay, adv.relay_key),
+    endpoint("Rendezvous（打洞）", adv.rendezvous, adv.server_key), endpoint("强制中继", adv.force_relay ? "开启" : "关闭"));
+  if (!adv.control) $("advertised").append(element("div", "请先设置 --advertise-control 再创建邀请。"));
   networks = status.networks || [];
   const total = key => networks.reduce((sum, n) => sum + n[key], 0);
-  const stats = [["Control", "Online"], ["Networks", networks.length], ["Members", total("member_count")],
-    ["Active invites", "…"], ["Leases", total("lease_count")]];
+  const stats = [["控制面", "在线"], ["网络", networks.length], ["成员", total("member_count")],
+    ["活跃邀请", "…"], ["租约", total("lease_count")]];
   $("stats").replaceChildren(...stats.map(([label, value]) => {
     const card = element("div", label, "stat");
     card.append(element("strong", value));
@@ -160,7 +160,7 @@ async function refreshStatus() {
     }
     metric.textContent = active;
   } catch (error) {
-    metric.textContent = "Unknown";
+    metric.textContent = "未知";
     throw error;
   }
 }
@@ -177,7 +177,7 @@ function destructive(label, className, question, path, body) {
     if (!confirm(question)) return;
     run(async () => {
       await request(path, body);
-      notify("Revoked");
+      notify("已撤销");
       await refreshStatus();
     });
   };
@@ -193,38 +193,38 @@ function renderDetail(detail) {
   currentNetwork = detail.id;
   const path = networkPath(currentNetwork);
   $("network-detail").hidden = false;
-  $("network-title").textContent = "Network " + detail.id + (detail.name ? " — " + detail.name : "");
-  $("network-summary").textContent = `${detail.cidr} · Pool ${detail.pool_start}–${detail.pool_end}`;
+  $("network-title").textContent = "网络 " + detail.id + (detail.name ? " — " + detail.name : "");
+  $("network-summary").textContent = `${detail.cidr} · 地址池 ${detail.pool_start}–${detail.pool_end}`;
   const members = detail.members_detail || [];
   const key = value => element("code", value);
-  const ttl = m => `${m.lease_ttl_seconds ?? 0}s`;
-  table("members", ["Name", "Public key", "Virtual IP", "Lease", "Source", "Action"], members.map(m => [
-    m.name, key(m.public_key), m.virtual_ip || "No lease", m.has_lease ? ttl(m) : "—", m.dynamic ? "Dynamic" : "Static",
-    destructive("Remove / revoke", "remove-member", `Remove ${m.name} (${m.public_key.slice(0, 12)}…) and release its lease?`,
+  const ttl = m => `${m.lease_ttl_seconds ?? 0} 秒`;
+  table("members", ["名称", "公钥", "虚拟 IP", "租约", "来源", "操作"], members.map(m => [
+    m.name, key(m.public_key), m.virtual_ip || "无租约", m.has_lease ? ttl(m) : "—", m.dynamic ? "动态" : "静态",
+    destructive("移除 / 撤销", "remove-member", `移除 ${m.name}（${m.public_key.slice(0, 12)}…）并释放其租约？`,
       path + "/members/remove", { public_key: m.public_key })
-  ]), "No members. Add a public key or create an invite.");
-  $("revoked").textContent = (detail.revoked || []).join("\n") || "No revoked keys";
-  table("leases", ["Name", "Virtual IP", "Remaining", "Expires", "Public key"], members.filter(m => m.has_lease)
-    .map(m => [m.name, m.virtual_ip, ttl(m), m.lease_expires_at, key(m.public_key)]), "No leases.");
+  ]), "暂无成员。添加公钥或创建邀请。");
+  $("revoked").textContent = (detail.revoked || []).join("\n") || "暂无已撤销公钥";
+  table("leases", ["名称", "虚拟 IP", "剩余", "过期时间", "公钥"], members.filter(m => m.has_lease)
+    .map(m => [m.name, m.virtual_ip, ttl(m), m.lease_expires_at, key(m.public_key)]), "暂无租约。");
   const invites = detail.invites || [];
-  table("invites", ["Invite ID", "Name", "Status", "Uses", "Expires", "Used by", "Action"], invites.map(i => [
-    i.id, i.name || "—", element("span", i.status, i.status === "active" ? "badge active" : "badge"),
+  table("invites", ["邀请 ID", "名称", "状态", "使用次数", "过期时间", "使用者", "操作"], invites.map(i => [
+    i.id, i.name || "—", element("span", ({active:"活跃",exhausted:"已用尽",expired:"已过期",revoked:"已撤销"}[i.status] || i.status), i.status === "active" ? "badge active" : "badge"),
     `${i.uses} / ${i.max_uses}`, i.expires_at, (i.used_by || []).map(u => u.public_key.slice(0, 12) + "…").join(", ") || "—",
-    i.revoked ? "—" : destructive("Revoke", "revoke-invite", `Revoke invite ${i.id}? This link will stop working.`,
+    i.revoked ? "—" : destructive("撤销", "revoke-invite", `撤销邀请 ${i.id}？该链接将无法继续使用。`,
       path + "/invites/" + encodeURIComponent(i.id) + "/revoke", {})
-  ]), "No invites. Create one above to join a device.");
-  table("joins", ["Joined", "Invite ID", "Public key"], invites.flatMap(i => (i.used_by || []).map(u =>
-    [u.used_at, i.id, key(u.public_key)])).sort((a, b) => Date.parse(b[0]) - Date.parse(a[0])), "No recorded invitation uses.");
+  ]), "暂无邀请。请在上方创建邀请以接入设备。");
+  table("joins", ["加入时间", "邀请 ID", "公钥"], invites.flatMap(i => (i.used_by || []).map(u =>
+    [u.used_at, i.id, key(u.public_key)])).sort((a, b) => Date.parse(b[0]) - Date.parse(a[0])), "暂无邀请使用记录。");
   const allowed = item => key((item.allowed_peers || []).join("\n") || "—");
-  table("services", ["Name", "Protocol", "Port", "Owner", "Allowed peers"], (detail.services || []).map(s =>
-    [s.name, s.protocol, s.port, key(s.owner_public_key), allowed(s)]), "No published services.");
-  table("routes", ["Name", "CIDR", "Masquerade", "Owner", "Allowed peers"], (detail.routes || []).map(r =>
-    [r.name, r.cidr, r.masquerade ? "On" : "Off", key(r.owner_public_key), allowed(r)]), "No published LAN routes.");
+  table("services", ["名称", "协议", "端口", "所有者", "允许的对端"], (detail.services || []).map(s =>
+    [s.name, s.protocol, s.port, key(s.owner_public_key), allowed(s)]), "暂无已发布服务。");
+  table("routes", ["名称", "CIDR", "NAT 伪装", "所有者", "允许的对端"], (detail.routes || []).map(r =>
+    [r.name, r.cidr, r.masquerade ? "开启" : "关闭", key(r.owner_public_key), allowed(r)]), "暂无已发布 LAN 路由。");
 }
 
 $("login-btn").onclick = () => {
   const token = $("token").value.trim();
-  if (!token) { $("login-error").textContent = "Enter the admin token"; return; }
+  if (!token) { $("login-error").textContent = "请输入管理 token"; return; }
   $("token").value = "";
   sessionStorage.setItem(tokenKey, token);
   run(refreshStatus);
@@ -236,11 +236,11 @@ $("filter").oninput = renderNetworks;
 $("add-member-form").onsubmit = event => {
   event.preventDefault();
   const publicKey = $("member-key").value.trim();
-  if (!confirm(`Allow ${publicKey.slice(0, 12)}… to join ${currentNetwork}?`)) return;
+  if (!confirm(`允许 ${publicKey.slice(0, 12)}… 加入 ${currentNetwork}？`)) return;
   run(async () => {
     await request(networkPath(currentNetwork) + "/members", { name: $("member-name").value.trim(), public_key: publicKey });
     $("add-member-form").reset();
-    notify("Member added or restored");
+    notify("成员已添加或恢复");
     await refreshStatus();
   });
 };
@@ -262,9 +262,9 @@ $("invite-form").onsubmit = event => {
 $("copy-link").onclick = async () => {
   try {
     await navigator.clipboard.writeText($("invite-link").textContent);
-    $("copy-status").textContent = "Link copied";
+    $("copy-status").textContent = "链接已复制";
   } catch (_) {
-    $("copy-status").textContent = "Clipboard unavailable; select the link manually.";
+    $("copy-status").textContent = "剪贴板不可用，请手动选择链接。";
   }
 };
 $("close").onclick = () => dialog.close();

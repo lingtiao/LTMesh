@@ -1,6 +1,6 @@
 {
 	"admin/network/ltmesh": {
-		"title": "ltmesh",
+		"title": "LTMesh",
 		"order": 60,
 		"action": {
 			"type": "view",

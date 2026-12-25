@@ -466,7 +466,7 @@ func TestHTTPAuthCSRFAndAPI(t *testing.T) {
 	if resp, _ := request("GET", "/api/health", "", "", "", "", "", ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("health status = %d", resp.StatusCode)
 	}
-	if resp, data := request("GET", "/", "", "", "", "", "", ""); resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "ltmesh") {
+	if resp, data := request("GET", "/", "", "", "", "", "", ""); resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "LTMesh") {
 		t.Fatalf("UI status = %d", resp.StatusCode)
 	}
 	if resp, _ := request("OPTIONS", "/api/status", "", "", "", "", "", ""); resp.StatusCode != http.StatusMethodNotAllowed {

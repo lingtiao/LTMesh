@@ -179,7 +179,7 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
-        LinearLayout home = page(root, 0, "ltmesh");
+        LinearLayout home = page(root, 0, "LTMesh");
         LinearLayout overview = card(home, "网络状态");
         statusView = text(overview, "正在加载本机身份…", 24);
         statusView.setTextColor(getColor(R.color.primary));
@@ -217,20 +217,20 @@ public class MainActivity extends Activity {
         action(identity, "复制公钥", false, () -> {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             if (clipboard != null && initialized) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("ltmesh public key", publicKeyView.getText()));
+                clipboard.setPrimaryClip(ClipData.newPlainText("LTMesh 公钥", publicKeyView.getText()));
                 toast("已复制公钥");
             }
         });
-        LinearLayout control = card(settings, "控制面 · Control");
-        controlField = addField(control, "控制地址", "host:port");
-        controlKeyField = addField(control, "控制公钥", "64 hex");
+        LinearLayout control = card(settings, "控制面");
+        controlField = addField(control, "控制地址", "主机:端口");
+        controlKeyField = addField(control, "控制公钥", "64 位十六进制");
         networkField = addField(control, "网络 ID", "");
         preferredIpField = addField(control, "首选虚拟 IP（可选）", "");
         LinearLayout paths = card(settings, "连接路径");
-        rendezvousField = addField(paths, "Rendezvous 地址", "host:port");
-        serverKeyField = addField(paths, "Rendezvous 公钥", "64 hex");
-        relayField = addField(paths, "Relay 地址", "host:port");
-        relayKeyField = addField(paths, "Relay 公钥", "64 hex");
+        rendezvousField = addField(paths, "打洞服务地址", "主机:端口");
+        serverKeyField = addField(paths, "打洞服务公钥", "64 位十六进制");
+        relayField = addField(paths, "中继地址", "主机:端口");
+        relayKeyField = addField(paths, "中继公钥", "64 位十六进制");
         forceRelayField = new CheckBox(this);
         forceRelayField.setText("强制中继 · 跳过直连");
         paths.addView(forceRelayField);
@@ -353,7 +353,7 @@ public class MainActivity extends Activity {
                     "网络：" + config.getString("network") + "\n控制地址：" + config.getString("control")
                     + "\n请确认邀请来源可信。", "导入并连接", () -> persist(config.toString(), true));
         } catch (Exception e) {
-            showError("邀请链接无效，请粘贴完整的 ltmesh://join 链接");
+            showError("邀请链接无效，请粘贴完整的 LTMesh 邀请链接");
         }
     }
 

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ltmesh</string>
-    <string name="notification_channel_name">ltmesh VPN</string>
-    <string name="notification_channel_description">VPN connection status and stop action</string>
+    <string name="app_name">LTMesh</string>
+    <string name="notification_channel_name">LTMesh VPN</string>
+    <string name="notification_channel_description">VPN 连接状态和停止操作</string>
 </resources>

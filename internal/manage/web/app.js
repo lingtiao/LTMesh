@@ -74,7 +74,7 @@ async function api(path, options) {
   if (response.status === 401) {
     state.token = '';
     sessionStorage.removeItem(TOKEN_KEY);
-    showLogin('The management token is missing or incorrect.');
+    showLogin('管理 token 缺失或错误。');
     throw new Error('unauthorized');
   }
   if (!response.ok) {
@@ -138,13 +138,13 @@ function renderStatus(status) {
   const peers = status.peers || [];
   const connected = peers.filter(peer => peer.connected);
   const total = field => formatBytes(peers.reduce((n, peer) => n + (peer[field] || 0), 0));
-  setText('updated', 'Updated ' + new Date().toLocaleTimeString());
-  setText('node-heading', status.node.name || 'Local node');
-  setText('core-summary', status.core.running ? 'Running' : 'Stopped');
+  setText('updated', '更新于 ' + new Date().toLocaleTimeString());
+  setText('node-heading', status.node.name || '本节点');
+  setText('core-summary', status.core.running ? '运行中' : '已停止');
   $('core-summary').classList.toggle('online', status.core.running);
-  setText('summary-ip', status.node.virtual_ip || status.control.lease?.virtual_ip || 'Not assigned');
-  setText('summary-network', status.control.network || (status.node.mode === 'static' ? 'Static' : 'Not configured'));
-  setText('summary-control', status.control.enabled ? (status.control.connected ? 'Connected' : 'Disconnected') : 'Disabled');
+  setText('summary-ip', status.node.virtual_ip || status.control.lease?.virtual_ip || '未分配');
+  setText('summary-network', status.control.network || (status.node.mode === 'static' ? '静态' : '未配置'));
+  setText('summary-control', status.control.enabled ? (status.control.connected ? '已连接' : '未连接') : '未启用');
   setText('summary-peers', connected.length + ' / ' + peers.length);
   setText('summary-tx', total('tx_bytes'));
   setText('summary-rx', total('rx_bytes'));
@@ -157,22 +157,22 @@ function renderStatus(status) {
   setText('status-name', status.node && status.node.name);
   setText('status-public-key', status.identity && status.identity.public_key);
   setText('status-virtual-ip', status.node && status.node.virtual_ip);
-  setText('status-mode', status.node && status.node.mode);
+  setText('status-mode', modeLabel(status.node && status.node.mode));
   setText('status-config-path', status.node && status.node.config_path);
-  setText('status-config-exists', status.node && status.node.config_exists ? 'yes' : 'no');
+  setText('status-config-exists', status.node && status.node.config_exists ? '是' : '否');
   setText('status-config-error', status.node && status.node.config_error);
   setText('status-version', status.version);
-  setText('status-core-state', status.core && status.core.running ? 'running' : 'stopped');
+  setText('status-core-state', status.core && status.core.running ? '运行中' : '已停止');
   setText('status-started', formatTime(status.core && status.core.started_at));
-  setText('status-last-action', status.core && status.core.last_action ? status.core.last_action + ' @ ' + formatTime(status.core.last_action_at) : '');
+  setText('status-last-action', status.core && status.core.last_action ? actionLabel(status.core.last_action) + ' @ ' + formatTime(status.core.last_action_at) : '');
   setText('status-last-error', status.core && status.core.last_error);
   const control = status.control || {};
-  setText('status-control-enabled', control.enabled ? 'yes' : 'no');
-  setText('status-control-connected', control.connected ? 'yes' : 'no');
+  setText('status-control-enabled', control.enabled ? '是' : '否');
+  setText('status-control-connected', control.connected ? '是' : '否');
   setText('status-control-network', control.network);
   if (control.lease) {
     setText('status-lease', control.lease.virtual_ip + ' (' + control.lease.network + ')');
-    setText('status-ttl', String(control.lease.remaining_seconds || 0) + ' s');
+    setText('status-ttl', String(control.lease.remaining_seconds || 0) + ' 秒');
   } else {
     setText('status-lease', '');
     setText('status-ttl', '');
@@ -182,6 +182,16 @@ function renderStatus(status) {
   renderStatusServices(status.services || []);
   renderStatusRoutes(status.lan_routes || []);
   updateButtons();
+}
+
+function modeLabel(mode) {
+  if (mode === 'control') return '控制面';
+  if (mode === 'static') return '静态';
+  return mode || '-';
+}
+
+function actionLabel(action) {
+  return ({ start: '启动', stop: '停止', restart: '重启' }[action] || action || '-');
 }
 
 function updateButtons() {
@@ -206,7 +216,7 @@ function renderStatusPeers(peers) {
   const body = $('status-peers');
   body.replaceChildren();
   if (!peers.length) {
-    body.appendChild(emptyRow(9, 'No peers configured/synchronized yet.'));
+    body.appendChild(emptyRow(9, '尚未配置或同步对端。'));
     return;
   }
   peers.forEach((peer) => {
@@ -215,11 +225,11 @@ function renderStatusPeers(peers) {
     row.appendChild(td(peer.virtual_ip));
     row.appendChild(monoCell(peer.public_key));
     let path = '-';
-    if (peer.connected) path = peer.path || 'connected';
-    else if (peer.force_relay) path = 'relay (offline)';
-    else if (peer.relay_allowed) path = 'direct/relay (offline)';
+    if (peer.connected) path = peer.path || '已连接';
+    else if (peer.force_relay) path = '中继（离线）';
+    else if (peer.relay_allowed) path = '直连/中继（离线）';
     row.appendChild(td(path));
-    row.appendChild(td(peer.connected ? 'yes' : 'no'));
+    row.appendChild(td(peer.connected ? '是' : '否'));
     row.appendChild(td(peer.tx_packets + ' / ' + formatBytes(peer.tx_bytes)));
     row.appendChild(td(peer.rx_packets + ' / ' + formatBytes(peer.rx_bytes)));
     row.appendChild(td((peer.tx_drops || 0) + ' / ' + (peer.rx_drops || 0)));
@@ -232,7 +242,7 @@ function renderStatusServices(services) {
   const body = $('status-services');
   body.replaceChildren();
   if (!services.length) {
-    body.appendChild(emptyRow(4, 'No services published.'));
+    body.appendChild(emptyRow(4, '暂无已发布服务。'));
     return;
   }
   services.forEach((service) => {
@@ -249,14 +259,14 @@ function renderStatusRoutes(routes) {
   const body = $('status-routes');
   body.replaceChildren();
   if (!routes.length) {
-    body.appendChild(emptyRow(4, 'No LAN gateway routes published.'));
+    body.appendChild(emptyRow(4, '暂无已发布 LAN 网关路由。'));
     return;
   }
   routes.forEach((route) => {
     const row = document.createElement('tr');
     row.appendChild(td(route.name));
     row.appendChild(td(route.cidr));
-    row.appendChild(td(route.masquerade ? 'yes' : 'no'));
+    row.appendChild(td(route.masquerade ? '是' : '否'));
     row.appendChild(td((route.allowed_peers || []).join(', '), 'wrap mono'));
     appendRow(body, row);
   });
@@ -268,7 +278,7 @@ async function refreshStatus() {
     renderStatus(status);
     if (!state.busy) $('status-message').textContent = '';
   } catch (err) {
-    if (err.message !== 'unauthorized') setMessage('status-message', 'Status unavailable: ' + err.message, true);
+    if (err.message !== 'unauthorized') setMessage('status-message', '状态不可用：' + err.message, true);
   }
 }
 
@@ -276,12 +286,12 @@ function knownPeers() {
   const map = new Map();
   if (state.config && Array.isArray(state.config.peers)) {
     state.config.peers.forEach((peer) => {
-      if (peer && peer.public_key) map.set(peer.public_key, peer.name || 'peer');
+      if (peer && peer.public_key) map.set(peer.public_key, peer.name || '对端');
     });
   }
   if (state.status && Array.isArray(state.status.peers)) {
     state.status.peers.forEach((peer) => {
-      if (peer && peer.public_key && !map.has(peer.public_key)) map.set(peer.public_key, peer.name || 'peer');
+      if (peer && peer.public_key && !map.has(peer.public_key)) map.set(peer.public_key, peer.name || '对端');
     });
   }
   return map;
@@ -313,7 +323,7 @@ function selectedValues(select) {
 function configDefaults() {
   const status = state.status;
   return {
-    name: (status && status.node && status.node.name) || 'node',
+    name: (status && status.node && status.node.name) || '节点',
     tun: 'ltmesh0',
     mtu: 1200,
     udp_listen: '0.0.0.0:0',
@@ -337,7 +347,7 @@ function renderJSON() {
 
 function readJSON() {
   const cfg = JSON.parse($('config-json').value);
-  if (!cfg || Array.isArray(cfg) || typeof cfg !== 'object') throw new Error('Expected an object.');
+  if (!cfg || Array.isArray(cfg) || typeof cfg !== 'object') throw new Error('期望一个 JSON 对象。');
   if (cfg.control && cfg.invite === undefined && cfg.control === state.config?.control &&
       cfg.control_key === state.config.control_key && cfg.network === state.config.network && state.config.invite) {
     cfg.invite = state.config.invite;
@@ -388,7 +398,7 @@ function renderConfigPeers() {
     const relayCell = document.createElement('td');
     const relay = document.createElement('select');
     relay.className = 'peer-relay';
-    [['', 'default'], ['true', 'relay allowed'], ['false', 'direct only']].forEach(([value, text]) => {
+    [['', '默认'], ['true', '允许中继'], ['false', '仅直连']].forEach(([value, text]) => {
       const option = document.createElement('option');
       option.value = value;
       option.textContent = text;
@@ -416,9 +426,9 @@ function renderConfigPeers() {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger';
-    remove.textContent = 'Remove';
+    remove.textContent = '移除';
     remove.addEventListener('click', () => {
-      if (!window.confirm('Remove this entry from the form? Save the configuration to apply the change.')) return;
+      if (!window.confirm('从表单移除此项？保存配置后才会生效。')) return;
       state.config = readStructuredConfig();
       state.config.peers.splice(index, 1);
       renderConfigForm();
@@ -468,9 +478,9 @@ function renderConfigServices() {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger';
-    remove.textContent = 'Remove';
+    remove.textContent = '移除';
     remove.addEventListener('click', () => {
-      if (!window.confirm('Remove this entry from the form? Save the configuration to apply the change.')) return;
+      if (!window.confirm('从表单移除此项？保存配置后才会生效。')) return;
       state.config = readStructuredConfig();
       state.config.services.splice(index, 1);
       renderConfigForm();
@@ -505,9 +515,9 @@ function renderConfigRoutes() {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger';
-    remove.textContent = 'Remove';
+    remove.textContent = '移除';
     remove.addEventListener('click', () => {
-      if (!window.confirm('Remove this entry from the form? Save the configuration to apply the change.')) return;
+      if (!window.confirm('从表单移除此项？保存配置后才会生效。')) return;
       state.config = readStructuredConfig();
       state.config.lan_routes.splice(index, 1);
       renderConfigForm();
@@ -594,12 +604,12 @@ function onStructuredChange() {
 function renderConfigView(view) {
   state.configView = view;
   $('rollback-button').disabled = !view.backup_exists;
-  setText('config-source', view.exists ? view.path : 'No configuration yet. Import an invite or save a configuration.');
-  $('backup-info').textContent = 'Backup: ' + (view.backup_path || '-') + (view.backup_exists ? ' (available)' : ' (none)');
+  setText('config-source', view.exists ? view.path : '尚无配置。请导入邀请或保存配置。');
+  $('backup-info').textContent = '备份：' + (view.backup_path || '-') + (view.backup_exists ? '（可用）' : '（无）');
   if (!view.exists) {
-    setMessage('config-message', 'No config file at ' + view.path + '. Fill the form and save to create it.', false);
+    setMessage('config-message', '未找到配置文件：' + view.path + '。填写表单并保存即可创建。', false);
   } else if (!view.valid) {
-    setMessage('config-message', 'The config file is invalid: ' + (view.error || 'unknown error'), true);
+    setMessage('config-message', '配置文件无效：' + (view.error || '未知错误'), true);
   }
 }
 
@@ -615,14 +625,14 @@ async function loadConfig() {
     renderConfigForm();
     if (view.valid) setMessage('config-message', '', false);
   } catch (err) {
-    setMessage('config-message', 'Could not load configuration: ' + err.message, true);
+    setMessage('config-message', '无法加载配置：' + err.message, true);
   }
   try {
     const settings = await api('/api/settings');
     state.settings = settings;
     setInputValue('settings-wintun-dll', settings.wintun_dll);
   } catch (err) {
-    toast('Could not load settings: ' + err.message, true);
+    toast('无法加载设置：' + err.message, true);
   }
 }
 
@@ -631,15 +641,15 @@ async function action(path, label, confirmText) {
   state.busy = true;
   updateButtons();
   try {
-    setMessage('status-message', label + ' requested...', false);
+    setMessage('status-message', label + ' 请求已发送…', false);
     await api(path, { method: 'POST', confirm: Boolean(confirmText) });
-    toast(label + ' succeeded', false);
+    toast(label + ' 成功', false);
     await refreshStatus();
-    setMessage('status-message', label + ' succeeded', false);
+    setMessage('status-message', label + ' 成功', false);
   } catch (err) {
     if (err.message !== 'unauthorized') {
-      toast(label + ' failed: ' + err.message, true);
-      setMessage('status-message', label + ' failed: ' + err.message, true);
+      toast(label + ' 失败：' + err.message, true);
+      setMessage('status-message', label + ' 失败：' + err.message, true);
     }
   } finally {
     state.busy = false;
@@ -659,11 +669,11 @@ async function refreshLogs() {
     const output = (data.entries || []).map((entry) => {
       const time = formatTime(entry.time);
       return '[' + time + '] [' + entry.level + '] ' + entry.message;
-    }).join('\n') || 'No matching log entries.';
+    }).join('\n') || '没有匹配的日志。';
     if ($('logs-output').textContent !== output) $('logs-output').textContent = output;
     $('copy-logs-button').disabled = !data.entries?.length;
   } catch (err) {
-    if (err.message !== 'unauthorized') $('logs-output').textContent = 'Could not load logs: ' + err.message;
+    if (err.message !== 'unauthorized') $('logs-output').textContent = '无法加载日志：' + err.message;
   }
 }
 
@@ -705,9 +715,9 @@ function bindEvents() {
     showLogin('');
   });
   document.querySelectorAll('.tab').forEach((button) => button.addEventListener('click', () => switchTab(button.dataset.tab)));
-  $('start-button').addEventListener('click', () => action('/api/core/start', 'Start core'));
-  $('stop-button').addEventListener('click', () => action('/api/core/stop', 'Stop core', 'Stop the local core and remove its TUN, routes, gateway rules, and peer links?'));
-  $('restart-button').addEventListener('click', () => action('/api/core/restart', 'Restart core', 'Restart the local core and reinstall its TUN, routes, and gateway rules?'));
+  $('start-button').addEventListener('click', () => action('/api/core/start', '启动核心'));
+  $('stop-button').addEventListener('click', () => action('/api/core/stop', '停止核心', '停止本节点核心并移除 TUN、路由、网关规则和对端连接？'));
+  $('restart-button').addEventListener('click', () => action('/api/core/restart', '重启核心', '重启本节点核心并重新安装 TUN、路由和网关规则？'));
   document.querySelectorAll('[data-open]').forEach(button => button.addEventListener('click', () => {
     switchTab(button.dataset.open);
     if (button.dataset.editor) $(button.dataset.editor).closest('fieldset').querySelector('button').focus();
@@ -715,30 +725,30 @@ function bindEvents() {
   }));
   $('config-json').addEventListener('input', () => {
     $('structured-config').inert = true;
-    setMessage('config-message', 'Apply JSON to resume editing the form.', false);
+    setMessage('config-message', '应用 JSON 后可继续编辑表单。', false);
   });
   $('refresh-config-button').addEventListener('click', loadConfig);
   $('join-button').addEventListener('click', async () => {
     const link = ($('invite-link-input').value || '').trim();
     if (!link) {
-      setMessage('invite-message', 'Paste a ltmesh://join link first.', true);
+      setMessage('invite-message', '请先粘贴 LTMesh 邀请链接。', true);
       return;
     }
-    if (state.busy || !window.confirm('Replace the current configuration and start or restart the core?')) return;
+    if (state.busy || !window.confirm('替换当前配置并启动或重启核心？')) return;
     state.busy = true;
     updateButtons();
-    setMessage('invite-message', 'Importing invite…', false);
+    setMessage('invite-message', '正在导入邀请…', false);
     try {
       const view = await api('/api/join', { method: 'POST', body: JSON.stringify({ link }) });
       $('invite-link-input').value = '';
       setMessage('config-message', '');
-      setMessage('invite-message', 'Invite imported; configuration saved and core start requested.', false);
+      setMessage('invite-message', '邀请已导入；配置已保存并请求启动核心。', false);
       renderConfigView(view);
       state.config = view.config || state.config;
       renderConfigForm();
       await refreshStatus();
     } catch (err) {
-      setMessage('invite-message', 'Join failed: ' + err.message, true);
+      setMessage('invite-message', '加入失败：' + err.message, true);
     } finally {
       state.busy = false;
       updateButtons();
@@ -768,7 +778,7 @@ function bindEvents() {
       const control = $('cfg-mode').value === 'control';
       const cfg = readStructuredConfig();
       if (control) {
-        if ((cfg.peers || []).length && !window.confirm('Switch to control mode and clear static peer rows from the form?')) {
+        if ((cfg.peers || []).length && !window.confirm('切换到控制面模式并清除表单中的静态对端？')) {
           $('cfg-mode').value = 'static';
           return;
         }
@@ -776,7 +786,7 @@ function bindEvents() {
         cfg.peers = [];
       } else {
         const hasControl = cfg.control || cfg.control_key || cfg.network || cfg.preferred_virtual_ip;
-        if (hasControl && !window.confirm('Switch to static mode and clear control-plane fields from the form?')) {
+        if (hasControl && !window.confirm('切换到静态模式并清除表单中的控制面字段？')) {
           $('cfg-mode').value = 'control';
           return;
         }
@@ -791,61 +801,61 @@ function bindEvents() {
   $('apply-json-button').addEventListener('click', async () => {
     let parsed;
     try { parsed = readJSON(); } catch (err) {
-      setMessage('config-message', 'Invalid JSON. Check the configuration object.', true);
+      setMessage('config-message', 'JSON 无效，请检查配置对象。', true);
       return;
     }
     try {
       const validation = await api('/api/config/validate', { method: 'POST', body: JSON.stringify(parsed) });
       state.config = validation.config || parsed;
       renderConfigForm();
-      setMessage('config-message', 'JSON is valid and applied to the form.', false);
+      setMessage('config-message', 'JSON 有效，已应用到表单。', false);
     } catch (err) {
-      if (err.message !== 'unauthorized') setMessage('config-message', 'Validation failed: ' + err.message, true);
+      if (err.message !== 'unauthorized') setMessage('config-message', '校验失败：' + err.message, true);
     }
   });
   $('validate-button').addEventListener('click', async () => {
     let parsed;
     try { parsed = readJSON(); } catch (err) {
-      setMessage('config-message', 'Invalid JSON. Check the configuration object.', true);
+      setMessage('config-message', 'JSON 无效，请检查配置对象。', true);
       return;
     }
     try {
       const result = await api('/api/config/validate', { method: 'POST', body: JSON.stringify(parsed) });
       const cfg = result.config || parsed;
-      setMessage('config-message', 'Valid ' + (cfg.control ? 'control' : 'static') + ' configuration for ' + cfg.name + '. Save it to write atomically (a backup is kept).', false);
+      setMessage('config-message', '有效：' + (cfg.control ? 'control' : 'static') + ' 配置，节点 ' + cfg.name + '。保存后将以原子方式写入（会保留备份）。', false);
     } catch (err) {
-      if (err.message !== 'unauthorized') setMessage('config-message', 'Validation failed: ' + err.message, true);
+      if (err.message !== 'unauthorized') setMessage('config-message', '校验失败：' + err.message, true);
     }
   });
   $('save-button').addEventListener('click', async () => {
     let parsed;
     try { parsed = readJSON(); } catch (err) {
-      setMessage('config-message', 'Invalid JSON. Check the configuration object.', true);
+      setMessage('config-message', 'JSON 无效，请检查配置对象。', true);
       return;
     }
-    if (!window.confirm('Save this configuration? The running core keeps its current configuration until restarted.')) return;
+    if (!window.confirm('保存此配置？运行中的核心会保持当前配置，直到重启。')) return;
     try {
       const view = await api('/api/config', { method: 'PUT', body: JSON.stringify(parsed) });
       renderConfigView(view);
       state.config = view.config || parsed;
       renderConfigForm();
-      setMessage('config-message', 'Configuration saved' + (view.restart_required ? '; restart the core to apply it.' : '.'), false);
-      toast('Configuration saved', false);
+      setMessage('config-message', '配置已保存' + (view.restart_required ? '；重启核心后生效。' : '。'), false);
+      toast('配置已保存', false);
     } catch (err) {
-      if (err.message !== 'unauthorized') setMessage('config-message', 'Save failed: ' + err.message, true);
+      if (err.message !== 'unauthorized') setMessage('config-message', '保存失败：' + err.message, true);
     }
   });
   $('rollback-button').addEventListener('click', async () => {
-    if (!window.confirm('Restore the previous configuration backup? The current file becomes the new backup.')) return;
+    if (!window.confirm('恢复上一份配置备份？当前文件会成为新的备份。')) return;
     try {
       const view = await api('/api/config/rollback', { method: 'POST', confirm: true });
       renderConfigView(view);
       state.config = view.config || state.config;
       renderConfigForm();
-      setMessage('config-message', 'Previous configuration restored' + (view.restart_required ? '; restart the core to apply it.' : '.'), false);
-      toast('Configuration restored', false);
+      setMessage('config-message', '已恢复上一份配置' + (view.restart_required ? '；重启核心后生效。' : '。'), false);
+      toast('配置已恢复', false);
     } catch (err) {
-      if (err.message !== 'unauthorized') setMessage('config-message', 'Rollback failed: ' + err.message, true);
+      if (err.message !== 'unauthorized') setMessage('config-message', '回滚失败：' + err.message, true);
     }
   });
   $('save-settings-button').addEventListener('click', async () => {
@@ -853,17 +863,17 @@ function bindEvents() {
     try {
       const result = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ wintun_dll: value }) });
       state.settings = result;
-      setMessage('config-message', 'Settings saved' + (result.restart_required ? '; restart the core to use the new Wintun DLL path.' : '.'), false);
+      setMessage('config-message', '设置已保存' + (result.restart_required ? '；重启核心后使用新的 Wintun DLL 路径。' : '。'), false);
     } catch (err) {
-      if (err.message !== 'unauthorized') setMessage('config-message', 'Settings save failed: ' + err.message, true);
+      if (err.message !== 'unauthorized') setMessage('config-message', '设置保存失败：' + err.message, true);
     }
   });
   $('copy-logs-button').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText($('logs-output').textContent);
-      toast('Logs copied', false);
+      toast('日志已复制', false);
     } catch {
-      toast('Clipboard unavailable. Select and copy the logs manually.', true);
+      toast('剪贴板不可用，请手动选择并复制日志。', true);
     }
   });
   $('refresh-logs-button').addEventListener('click', () => {

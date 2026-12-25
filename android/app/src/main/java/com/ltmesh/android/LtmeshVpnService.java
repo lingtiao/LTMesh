@@ -51,12 +51,12 @@ public class LtmeshVpnService extends VpnService {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
-            stopVpn("disconnected", "Service was restarted without a connect action");
+            stopVpn("disconnected", "服务在未收到连接操作的情况下被重启");
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
         if (ACTION_DISCONNECT.equals(action)) {
-            startForegroundNotification("Stopping");
+            startForegroundNotification("正在断开");
             executor.execute(() -> stopVpn("disconnected", ""));
             return START_NOT_STICKY;
         }
@@ -66,7 +66,7 @@ public class LtmeshVpnService extends VpnService {
         stopping = false;
         LtmeshStatus.phase = "connecting";
         LtmeshStatus.error = "";
-        startForegroundNotification("Connecting");
+        startForegroundNotification("正在连接");
         executor.execute(this::connect);
         return START_NOT_STICKY;
     }
@@ -81,7 +81,7 @@ public class LtmeshVpnService extends VpnService {
                 if ("connected".equals(state)) {
                     LtmeshStatus.phase = "connected";
                 }
-                mainHandler.post(() -> updateNotification("Connected"));
+                mainHandler.post(() -> updateNotification("已连接"));
                 return;
             }
             if ("error".equals(state)) {
@@ -89,7 +89,7 @@ public class LtmeshVpnService extends VpnService {
             }
             String config = e.loadConfig();
             if (config == null || config.trim().isEmpty()) {
-                fail("No configuration saved; enter and save a configuration first");
+                fail("尚未保存配置，请先输入并保存配置");
                 return;
             }
             String effective = e.controlAcquireConfig(config);
@@ -129,7 +129,7 @@ public class LtmeshVpnService extends VpnService {
             // routed through this VpnService TUN.
             ParcelFileDescriptor pfd = builder.establish();
             if (pfd == null) {
-                fail("VPN permission was not granted, or another VPN is active");
+                fail("未授予 VPN 权限，或当前有其他 VPN 正在运行");
                 return;
             }
             if (stopping) {
@@ -148,11 +148,11 @@ public class LtmeshVpnService extends VpnService {
             LtmeshStatus.phase = "connected";
             LtmeshStatus.error = "";
             mainHandler.post(() -> {
-                updateNotification("Connected");
+                updateNotification("已连接");
                 scheduleMonitor();
             });
         } catch (Throwable t) {
-            fail("Connect failed: " + message(t));
+            fail("连接失败：" + message(t));
         }
     }
 
@@ -182,15 +182,15 @@ public class LtmeshVpnService extends VpnService {
                     }
                     String state = e.state();
                     if ("error".equals(state)) {
-                        fail("Core error: " + e.errorMessage());
+                        fail("核心错误：" + e.errorMessage());
                         return;
                     }
                     if ("disconnected".equals(state)) {
-                        fail("Core stopped unexpectedly");
+                        fail("核心意外停止");
                         return;
                     }
                 } catch (Throwable t) {
-                    fail("Core status failed: " + message(t));
+                    fail("获取核心状态失败：" + message(t));
                     return;
                 }
                 mainHandler.postDelayed(this, 1000);
@@ -216,7 +216,7 @@ public class LtmeshVpnService extends VpnService {
         LtmeshStatus.phase = "error";
         LtmeshStatus.error = text;
         mainHandler.post(() -> {
-            updateNotification("Error: " + text);
+            updateNotification("错误：" + text);
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         });
@@ -266,7 +266,7 @@ public class LtmeshVpnService extends VpnService {
             } catch (Throwable ignored) {
             }
             LtmeshStatus.phase = "disconnected";
-            LtmeshStatus.error = "VPN permission revoked";
+            LtmeshStatus.error = "VPN 权限已被撤销";
             mainHandler.post(() -> {
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
@@ -325,13 +325,13 @@ public class LtmeshVpnService extends VpnService {
             builder = new Notification.Builder(this);
         }
         builder.setSmallIcon(R.drawable.ic_ltmesh)
-                .setContentTitle("ltmesh VPN")
+                .setContentTitle("LTMesh VPN")
                 .setContentText(text)
                 .setContentIntent(content)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(
-                        android.R.drawable.ic_media_pause, "Stop", stopIntent).build());
+                        android.R.drawable.ic_media_pause, "停止", stopIntent).build());
         return builder.build();
     }
 
@@ -353,7 +353,7 @@ public class LtmeshVpnService extends VpnService {
 
     private static String message(Throwable t) {
         if (t == null) {
-            return "unknown error";
+            return "未知错误";
         }
         String m = t.getMessage();
         return m == null || m.isEmpty() ? t.getClass().getSimpleName() : m;

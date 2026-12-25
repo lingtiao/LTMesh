@@ -34,6 +34,6 @@ test('status fields use text nodes and preserve numeric zero', () => {
 });
 
 test('RPC and helper errors have distinct safe messages', async () => {
-	await assert.rejects(run(['rpc']), /^Error: LuCI RPC unavailable\. Check your session and permissions\.$/);
-	await assert.rejects(run(['status']), /^Error: Local helper failed\. Check the node service and its configuration\.$/);
+	await assert.rejects(run(['rpc']), /^Error: LuCI RPC 不可用，请检查登录会话和权限。$/);
+	await assert.rejects(run(['status']), /^Error: 本机 helper 失败，请检查节点服务及其配置。$/);
 });

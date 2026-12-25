@@ -247,14 +247,14 @@ struct ContentView: View {
             Divider()
             DisclosureGroup("网络") {
                 VStack(spacing: 8) {
-                    TextField("控制面地址（host:port）", text: $control)
+                    TextField("控制面地址（主机:端口）", text: $control)
                     TextField("控制面公钥（64 位十六进制）", text: $controlKey)
                     TextField("网络 ID", text: $network)
                     TextField("首选虚拟 IP（可选）", text: $preferredIP)
-                    TextField("Rendezvous 地址（host:port）", text: $rendezvous)
-                    TextField("Rendezvous 公钥（64 位十六进制）", text: $rendezvousKey)
-                    TextField("Relay 地址（host:port）", text: $relay)
-                    TextField("Relay 公钥（64 位十六进制）", text: $relayKey)
+                    TextField("打洞服务地址（主机:端口）", text: $rendezvous)
+                    TextField("打洞服务公钥（64 位十六进制）", text: $rendezvousKey)
+                    TextField("中继地址（主机:端口）", text: $relay)
+                    TextField("中继公钥（64 位十六进制）", text: $relayKey)
                 }.padding(.top, 8).disabled(manualFieldsInactive)
             }
             Divider()
