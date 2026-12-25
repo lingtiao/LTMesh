@@ -1,4 +1,6 @@
-# OpenWrt 24.10 / 25.12 安装与运行（P4A）
+# OpenWrt 24.10 / 25.12 安装与运行
+
+**首次加入网络**：安装后登录 LuCI，在 **Network → ltmesh → One-click join** 粘贴管理员提供的 `ltmesh://join?...`，点击 **Import invite and start**。确认后会替换控制面配置并启动或重启核心，现有连接可能中断，节点身份保留。无需预先创建配置，也无需在浏览器输入节点管理 token。操作反馈与排错见第 11 节。
 
 ltmesh 的 OpenWrt 包提供一个节点/网关进程 `/usr/sbin/ltmeshd`、procd 服务和 fw4/nftables LAN 网关后端。管理 UI/API 只监听 loopback；P5C 增加原生 LuCI 页面，由本机 helper 访问 7781 API，页面通过 LuCI 登录在 LAN 访问。桌面/服务器 Linux 继续使用 systemd 和 iptables 网关后端，Windows 行为不变。
 
@@ -6,7 +8,7 @@ ltmesh 的 OpenWrt 包提供一个节点/网关进程 `/usr/sbin/ltmeshd`、proc
 
 | OpenWrt | 包管理器/格式 | 架构 | 包内依赖 |
 |---|---|---|---|
-| 24.10.x | opkg `.ipk`（gzip tar：`debian-binary` + `control.tar.gz` + `data.tar.gz`） | x86_64（VM 实测）；arm64/armv7 构建配置已支持 | `kmod-tun`, `ip-full`, `firewall4`, `nftables-json`, `uci` |
+| 24.10.x | opkg `.ipk`（gzip tar：`debian-binary` + `control.tar.gz` + `data.tar.gz`） | x86_64（VM 实测）；arm64/armv7 构建配置已支持 | `kmod-tun`, `ip-full`, `firewall4`, `nftables-json`, `uci`, `luci-base`, `rpcd`, `curl` |
 | 25.12.x | apk-tools ADB `.apk` | x86_64（VM 实测）；arm64/armv7 构建配置已支持 | 同上 |
 
 OpenWrt 包只包含 `ltmeshd`、procd 服务、网关辅助脚本和 P5C LuCI 文件（菜单/ACL/JS/helper），不打包 control/rendezvous/relay 服务端、Wintun、真实身份、配置、token、日志或状态。`.apk` 未签名，安装必须使用 `apk add --allow-untrusted`（或管理员自行签名/建立信任）。
@@ -66,7 +68,7 @@ opkg update
 opkg install /tmp/ltmesh-0.4.0-r1_x86_64.ipk
 ```
 
-包安装会安装依赖、启用 `/etc/init.d/ltmesh` 并尝试启动。没有 `/etc/ltmesh/config.json` 时启动会明确输出 `ltmesh: missing /etc/ltmesh/config.json...` 并保持服务未运行，不会以半配置运行核心。创建配置后：
+包安装会安装依赖、启用 `/etc/init.d/ltmesh` 并尝试启动。没有 `/etc/ltmesh/config.json` 时，管理进程仍可启动以便通过 LuCI 导入邀请；核心在配置可用前不会正常运行。检查服务与日志：
 
 ```sh
 /etc/init.d/ltmesh start
@@ -115,7 +117,7 @@ apk del ltmesh
 
 ## 5. procd 行为
 
-- `/etc/init.d/ltmesh`：`USE_PROCD=1`，启动检查 `/usr/sbin/ltmeshd`、wrapper、fw4/nft/uci/ip 命令、`/dev/net/tun` 和 `/etc/ltmesh/config.json`；缺失/非法配置、缺失身份创建失败、依赖缺失都会在启动前输出明确错误并拒绝启动实例。
+- `/etc/init.d/ltmesh`：`USE_PROCD=1`，启动检查 `/usr/sbin/ltmeshd`、wrapper、fw4/nft/uci/ip 命令、`/dev/net/tun` ；若 `/etc/ltmesh/config.json` 已存在则校验它。配置非法、身份创建失败或依赖缺失会阻止实例启动。
 - `start`：创建/保留 identity，执行 `--check-config`，再用 procd 启动 `/usr/lib/ltmesh/ltmesh-run`。wrapper 运行 `ltmeshd --manage --manage-auto-restart --config ... --identity ... --manage-state-dir /etc/ltmesh --manage-token-file /etc/ltmesh/management.token --manage-addr 127.0.0.1:7781`。
 - `stop`：procd 停止实例；wrapper 转发终止信号、等待 ltmeshd 退出并写 inactive fw4 include、删除 UCI include 节、重载 fw4、恢复 `ip_forward`。`stop` 是显式停止，`--manage-auto-restart` 不会把核心重新拉起。
 - `restart`：stop + start。`reload` 定义为完整 stop/start（配置重载落在这个语义），不做运行中热更新。
@@ -220,3 +222,10 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:17781/api/status
 - 25.12.7 VM：`apk add --allow-untrusted` 成功；manager 无 config 启动；LuCI 登录、邀请导入、control connected、lease `10.240.0.10`、Stop/Start 和页面刷新后状态正常。25.12 SDK feeds 对 `openappid`/`knot-resolver`/`snort3`/`gensio` 存在无关递归依赖警告，本地构建移除了这些未使用包的 feed 链接；不影响 ltmesh 包。
 - 验证环境为 BHF-b KVM 的隔离 QEMU user-net VM（24.10.8/25.12.7）；VM 网络为测试用静态 `10.0.2.15` 和 hostfwd；未验证真实物理 LAN 网桥。`.apk` 未签名，仍需 `--allow-untrusted` 或管理员自签。
 - LuCI 页面提供状态、control/lease、peer/relay、服务/LAN 路由、启停/重启、邀请导入、脱敏日志；页面不再直接暴露 node manage token。Android/iOS 客户端以外的 OpenWrt 节点现在有原生 LuCI 入口。
+
+## 11. P6A 原生 LuCI 操作与验收
+
+- **加入与状态**：邀请输入默认遮挡，导入成功后清空。只有确认才会写入临时文件并调用原 helper。`Request accepted` 或核心 `Running` 不代表已取到租约；稍后点 **Refresh**，核对 **Control & lease** 中的 `Connected`、网络名、IP、剩余秒数和到期时间。刚启动时可能短暂显示 `Disconnected` 或 peer `Offline`。Peer 的 `Path` 是实际路径，`Relay: Allowed` 只表示允许中继。服务和 LAN 路由为只读摘要。
+- **操作与日志**：Start / Restart / Stop core 均需确认，仅控制核心，不停止 procd 管理进程。日志区可滚动，最多读取最近 200 条，在管理 API 脱敏基础上再次遮挡邀请、凭据和 64 位十六进制串。**Copy logs** 复制当前显示的文本；浏览器不支持或拒绝剪贴板时会选中文本，需手动复制。对外分享前仍须复查主机名、地址等信息。
+- **排错**：未登录时访问 `/cgi-bin/luci/admin/network/ltmesh` 可能返回 403，登录页还可能出现 `uci/get` RPC 拒绝。先登录并刷新；登录后若状态和日志仍不可用，检查 LuCI 会话权限、rpcd、`/etc/init.d/ltmesh status` 与系统日志，不要向 LAN 开放 7781。页面使用原生主题、告警、按钮和确认框，不新增 CGI、ACL 或管理接口。
+- **验收范围**：官方 x86_64 SDK 24.10.8 / 25.12.7，使用已配置的 feeds 和 `NO_DEPS=1` 构建静态节点包（不重编依赖；运行依赖在 VM 内由包管理器安装）。`scripts/check-openwrt-package.py` 校验通过，IPK 9 个文件、APK 12 个文件；两个隔离 QEMU/KVM 实例均安装成功，安装后的视图与源码 SHA-256 一致。Chrome/Playwright 使用原生 Bootstrap 浅色与暗色、1440 和 390 像素宽度，无横向溢出。验证了无效输入、邀请确认及取消、隔离 control 租约、双向 peer 的 relay 路径、启停重启、刷新、滚动及复制脱敏日志。两版仅登录前观察到上述 403 和 RPC 拒绝；登录后未观察到页面异常。服务和 LAN 路由本次仅检查空态；未复测真实 LAN 转发、其他主题或 ARM 设备。
