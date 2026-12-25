@@ -39,6 +39,7 @@ const (
 
 const (
 	TypeAcquire         = "acquire"
+	TypeJoin            = "join"
 	TypeRenew           = "renew"
 	TypeSync            = "sync"
 	TypePublishServices = "publish_services"
@@ -64,6 +65,11 @@ const (
 	ErrorRouteConflict      = "route_conflict"
 	ErrorStaleConnection    = "stale_connection"
 	ErrorUnauthorizedPeer   = "unauthorized_peer"
+	ErrorInviteInvalid      = "invite_invalid"
+	ErrorInviteExpired      = "invite_expired"
+	ErrorInviteExhausted    = "invite_exhausted"
+	ErrorInviteRevoked      = "invite_revoked"
+	ErrorMemberLimit        = "member_limit"
 	ErrorInternal           = "internal_error"
 )
 
@@ -111,6 +117,7 @@ type Message struct {
 	Type               string    `json:"type"`
 	Network            string    `json:"network,omitempty"`
 	PreferredVirtualIP string    `json:"preferred_virtual_ip,omitempty"`
+	Invite             string    `json:"invite,omitempty"`
 	PublicKey          string    `json:"public_key,omitempty"`
 	VirtualIP          string    `json:"virtual_ip,omitempty"`
 	LeaseTTLSeconds    int       `json:"lease_ttl_seconds,omitempty"`

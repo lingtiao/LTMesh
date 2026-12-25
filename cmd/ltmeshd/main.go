@@ -77,7 +77,13 @@ func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identi
 	}
 	defer ctrl.Close()
 	network := cfg.Network
-	lease, members, err := ctrl.Acquire(ctx, network, cfg.PreferredVirtualIP)
+	var lease control.Lease
+	var members []control.Member
+	if cfg.Invite != "" {
+		lease, members, err = ctrl.Join(ctx, network, cfg.Invite)
+	} else {
+		lease, members, err = ctrl.Acquire(ctx, network, cfg.PreferredVirtualIP)
+	}
 	if err != nil {
 		return fmt.Errorf("control acquire network %s: %w", network, err)
 	}

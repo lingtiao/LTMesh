@@ -8,7 +8,9 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	"ltmesh/internal/control"
 	"ltmesh/internal/identity"
@@ -27,6 +29,13 @@ func run() error {
 	configPath := flag.String("config", "control.json", "control service JSON configuration file")
 	statePath := flag.String("state", "control-state.json", "persistent IPAM/member lease state file")
 	listenAddr := flag.String("listen", "0.0.0.0:7780", "control service UDP listen address")
+	adminListen := flag.String("admin-listen", "127.0.0.1:7782", "control admin HTTP listen address; empty disables admin")
+	adminTokenFile := flag.String("admin-token-file", "", "control admin token file (default: control-management.token beside state)")
+	advertiseControl := flag.String("advertise-control", "", "public control host:port embedded in join links (required to create invites)")
+	advertiseRelay := flag.String("advertise-relay", "", "public relay host:port embedded in join links")
+	advertiseRelayKey := flag.String("advertise-relay-key", "", "relay public key embedded in join links")
+	advertiseRendezvous := flag.String("advertise-rendezvous", "", "public rendezvous host:port embedded in join links")
+	advertiseServerKey := flag.String("advertise-server-key", "", "rendezvous public key embedded in join links")
 	printKey := flag.Bool("print-key", false, "print public key and exit")
 	versionFlag := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
@@ -59,6 +68,31 @@ func run() error {
 		return err
 	}
 	defer server.Close()
+	var admin *control.AdminServer
+	if *adminListen != "" {
+		tokenFile := *adminTokenFile
+		if tokenFile == "" {
+			tokenFile = filepath.Join(filepath.Dir(*statePath), "control-management.token")
+		}
+		token, err := control.LoadOrCreateAdminToken(tokenFile)
+		if err != nil {
+			return err
+		}
+		admin, err = server.StartAdmin(control.AdminOptions{
+			ListenAddr: *adminListen, Token: token,
+			PublicControl: *advertiseControl,
+			Relay:         *advertiseRelay, RelayKey: *advertiseRelayKey,
+			Rendezvous: *advertiseRendezvous, ServerKey: *advertiseServerKey,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = admin.Close(shutdownCtx)
+		}()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()

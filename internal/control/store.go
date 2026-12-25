@@ -22,6 +22,30 @@ type stateNetwork struct {
 	Leases   map[string]stateLease     `json:"leases"`
 	Services map[string][]stateService `json:"services,omitempty"`
 	Gateways map[string]stateGateway   `json:"gateways,omitempty"`
+	Members  map[string]stateMember    `json:"members,omitempty"`
+	Revoked  []string                  `json:"revoked,omitempty"`
+	Invites  map[string]stateInvite    `json:"invites,omitempty"`
+}
+
+type stateMember struct {
+	Name string `json:"name"`
+}
+
+type stateInviteUse struct {
+	PublicKey string `json:"public_key"`
+	UsedAt    int64  `json:"used_at"`
+}
+
+type stateInvite struct {
+	ID        string           `json:"id"`
+	Hash      string           `json:"hash"`
+	Name      string           `json:"name,omitempty"`
+	ExpiresAt int64            `json:"expires_at"`
+	MaxUses   int              `json:"max_uses"`
+	Uses      int              `json:"uses"`
+	Revoked   bool             `json:"revoked,omitempty"`
+	UsedBy    []stateInviteUse `json:"used_by,omitempty"`
+	CreatedAt int64            `json:"created_at"`
 }
 
 type stateLease struct {
@@ -100,6 +124,12 @@ func loadState(path string) (*stateFile, error) {
 		}
 		if network.Gateways == nil {
 			network.Gateways = make(map[string]stateGateway)
+		}
+		if network.Members == nil {
+			network.Members = make(map[string]stateMember)
+		}
+		if network.Invites == nil {
+			network.Invites = make(map[string]stateInvite)
 		}
 		state.Networks[id] = network
 	}

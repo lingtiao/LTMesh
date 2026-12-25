@@ -146,6 +146,23 @@ func (c *Client) Acquire(ctx context.Context, network, preferredVirtualIP string
 	return c.parseLeaseResponse(network, resp)
 }
 
+// Join consumes an invite for an authenticated client that is not yet a
+// member, atomically adds the member, allocates its virtual IP and returns the
+// lease/member set. If the client is already an authorized member, Join does
+// not consume the invite and behaves like Acquire.
+func (c *Client) Join(ctx context.Context, network, invite string) (Lease, []Member, error) {
+	resp, err := c.request(ctx, Message{
+		Version: Version,
+		Type:    TypeJoin,
+		Network: network,
+		Invite:  invite,
+	})
+	if err != nil {
+		return Lease{}, nil, err
+	}
+	return c.parseLeaseResponse(network, resp)
+}
+
 // Renew extends the current lease and refreshes the authorized member list.
 func (c *Client) Renew(ctx context.Context, network string) (Lease, []Member, error) {
 	resp, err := c.request(ctx, Message{

@@ -16,3 +16,5 @@ wintun.dll
 /ios/PacketTunnel/libltmeshcore.h
 *.ipa
 *.xcarchive
+/control-state.json
+/control-management.token

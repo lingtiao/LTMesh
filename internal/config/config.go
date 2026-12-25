@@ -132,6 +132,9 @@ type Config struct {
 	ControlKey         string `json:"control_key,omitempty"`
 	Network            string `json:"network,omitempty"`
 	PreferredVirtualIP string `json:"preferred_virtual_ip,omitempty"`
+	// Invite is an optional one-click onboarding token. It is consumed by a
+	// control Join request; it is never part of peer/data-plane traffic.
+	Invite string `json:"invite,omitempty"`
 
 	RendezvousWait Duration `json:"rendezvous_wait,omitempty"`
 	PunchTimeout   Duration `json:"punch_timeout,omitempty"`
@@ -162,7 +165,7 @@ func (c *Config) RelayEnabled() bool { return c.Relay != "" }
 
 // ControlEnabled reports whether any control-mode field is present.
 func (c *Config) ControlEnabled() bool {
-	return c.Control != "" || c.ControlKey != "" || c.Network != "" || c.PreferredVirtualIP != ""
+	return c.Control != "" || c.ControlKey != "" || c.Network != "" || c.PreferredVirtualIP != "" || c.Invite != ""
 }
 
 // EffectivePeerRelay reports whether a peer may use the relay (either as a
@@ -681,6 +684,10 @@ func (c *Config) validateControl(localKey ed25519.PublicKey) error {
 	c.Control = strings.TrimSpace(c.Control)
 	c.ControlKey = strings.TrimSpace(c.ControlKey)
 	c.Network = strings.TrimSpace(c.Network)
+	c.Invite = strings.TrimSpace(c.Invite)
+	if len(c.Invite) > 256 {
+		return errors.New("invite must be at most 256 bytes")
+	}
 	if c.Control == "" {
 		return errors.New("control is required when control-mode fields are set")
 	}

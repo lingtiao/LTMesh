@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f8;
+  --card: #ffffff;
+  --text: #18212b;
+  --muted: #5f6b7a;
+  --line: #d7dee6;
+  --accent: #1769aa;
+  --danger: #b42318;
+  --success: #166534;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11161c;
+    --card: #1b232c;
+    --text: #edf1f5;
+    --muted: #a5b0bd;
+    --line: #34414f;
+    --accent: #6cb6ff;
+    --danger: #ff8a80;
+    --success: #7ee2a8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--card); }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+h3 { font-size: 14px; margin: 18px 0 8px; }
+main { max-width: 1100px; margin: 20px auto; padding: 0 16px 40px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; overflow-x: auto; }
+.hint, .unit, .muted { color: var(--muted); }
+.error { color: var(--danger); }
+.success { color: var(--success); }
+input, button { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: inherit; }
+button { cursor: pointer; background: var(--accent); color: #fff; border-color: transparent; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+button.danger { background: var(--danger); }
+input { min-width: 150px; margin: 0 4px 6px 0; }
+form { margin: 8px 0; }
+table { width: 100%; border-collapse: collapse; margin: 4px 0 12px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+th { color: var(--muted); font-weight: 600; }
+code, pre { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { background: rgba(127, 127, 127, .08); padding: 10px; border-radius: 5px; }
+.network-row { cursor: pointer; }
+.network-row:hover { background: rgba(127, 127, 127, .08); }
+#invite-qr { display: block; margin: 10px 0; background: #fff; padding: 8px; border-radius: 5px; }

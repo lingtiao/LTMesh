@@ -318,7 +318,13 @@ func (e *Engine) ControlAcquireConfig(configJSON string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("connect control: %w", err)
 	}
-	lease, members, err := ctrl.Acquire(ctx, cfg.Network, cfg.PreferredVirtualIP)
+	var lease control.Lease
+	var members []control.Member
+	if cfg.Invite != "" {
+		lease, members, err = ctrl.Join(ctx, cfg.Network, cfg.Invite)
+	} else {
+		lease, members, err = ctrl.Acquire(ctx, cfg.Network, cfg.PreferredVirtualIP)
+	}
 	if err != nil {
 		_ = ctrl.Close()
 		return "", fmt.Errorf("control acquire network %s: %w", cfg.Network, err)

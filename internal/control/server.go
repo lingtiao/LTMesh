@@ -37,6 +37,12 @@ type networkRuntime struct {
 	byIP     map[uint32]string
 	services map[string][]Service
 	gateways map[string]gatewayRuntime
+	// Effective membership is static config plus dynamicMembers minus
+	// revoked. The parsed.members/order fields are kept in sync with this
+	// effective view; dynamic/revoked/invites are persisted in state.
+	dynamicMembers map[string]MemberConfig
+	revoked        map[string]struct{}
+	invites        map[string]*inviteRuntime
 }
 
 type gatewayRuntime struct {
@@ -106,12 +112,22 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := applyStateMembership(parsed, state); err != nil {
+		return nil, err
+	}
 	seeds := seedsFromState(state)
 	serviceSeeds := serviceSeedsFromState(state)
 	routeSeeds := routeSeedsFromState(state)
 	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, routeSeeds, time.Now())
 	if err != nil {
 		return nil, err
+	}
+	for id, rt := range runtimes {
+		if sn, ok := state.Networks[id]; ok {
+			if err := applyRuntimeMembership(rt, sn); err != nil {
+				return nil, fmt.Errorf("apply state membership for %s: %w", id, err)
+			}
+		}
 	}
 	server := &Server{
 		cfg:        cfg,
@@ -223,12 +239,66 @@ func (s *Server) Reload(cfg Config) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Preserve runtime-managed membership and invites across a config reload.
+	// Static config remains the source for static members; dynamic members and
+	// revocations are layered on top just as they are at startup.
+	dynamic := make(map[string]map[string]MemberConfig, len(s.networks))
+	revoked := make(map[string]map[string]struct{}, len(s.networks))
+	invites := make(map[string]map[string]*inviteRuntime, len(s.networks))
+	for id, rt := range s.networks {
+		dynamic[id] = make(map[string]MemberConfig, len(rt.dynamicMembers))
+		for key, member := range rt.dynamicMembers {
+			dynamic[id][key] = member
+		}
+		revoked[id] = make(map[string]struct{}, len(rt.revoked))
+		for key := range rt.revoked {
+			revoked[id][key] = struct{}{}
+		}
+		invites[id] = make(map[string]*inviteRuntime, len(rt.invites))
+		for key, inv := range rt.invites {
+			invites[id][key] = inv
+		}
+	}
+	for id, pn := range parsed {
+		for key := range revoked[id] {
+			delete(pn.members, key)
+			for i, existing := range pn.order {
+				if existing == key {
+					pn.order = append(pn.order[:i], pn.order[i+1:]...)
+					break
+				}
+			}
+		}
+		for key, member := range dynamic[id] {
+			if _, isRevoked := revoked[id][key]; isRevoked {
+				continue
+			}
+			if _, exists := pn.members[key]; !exists {
+				pn.members[key] = MemberConfig{Name: member.Name, PublicKey: key}
+				pn.order = append(pn.order, key)
+			}
+		}
+	}
 	seeds := seedsFromRuntimes(s.networks)
 	serviceSeeds := serviceSeedsFromRuntimes(s.networks)
 	routeSeeds := routeSeedsFromRuntimes(s.networks)
 	runtimes, err := buildRuntimes(parsed, order, cfg.LeaseTTL(), seeds, serviceSeeds, routeSeeds, time.Now())
 	if err != nil {
 		return err
+	}
+	for id, rt := range runtimes {
+		rt.dynamicMembers = dynamic[id]
+		rt.revoked = revoked[id]
+		rt.invites = invites[id]
+		if rt.dynamicMembers == nil {
+			rt.dynamicMembers = make(map[string]MemberConfig)
+		}
+		if rt.revoked == nil {
+			rt.revoked = make(map[string]struct{})
+		}
+		if rt.invites == nil {
+			rt.invites = make(map[string]*inviteRuntime)
+		}
 	}
 	s.cfg = cfg
 	s.ttl = cfg.LeaseTTL()
@@ -374,6 +444,21 @@ func (s *Server) handleRequest(pubHex string, connID uint64, req Message) Messag
 		resp.Members = members
 		log.Printf("control acquire network=%s member=%s virtual_ip=%s", req.Network, pubHex, resp.VirtualIP)
 		return resp
+	case TypeJoin:
+		lease, ttl, members, err := s.join(pubHex, req.Network, req.Invite)
+		if err != nil {
+			setControlError(&resp, err)
+			return resp
+		}
+		resp.OK = true
+		resp.Network = req.Network
+		resp.PublicKey = pubHex
+		resp.VirtualIP = uint32ToIP(lease.ip).String()
+		resp.LeaseTTLSeconds = int(ttl / time.Second)
+		resp.LeaseExpiresAt = lease.expiresAt.Unix()
+		resp.Members = members
+		log.Printf("control join network=%s member=%s virtual_ip=%s", req.Network, pubHex, resp.VirtualIP)
+		return resp
 	case TypeRenew:
 		lease, ttl, members, err := s.renew(pubHex, req.Network)
 		if err != nil {
@@ -482,6 +567,12 @@ func (s *Server) acquire(pubHex, network, preferred string) (*lease, time.Durati
 		netState.cleanupExpired(now)
 		return nil, 0, nil, errorMessage(ErrorUnauthorized, "node is not an authorized member of this network")
 	}
+	return s.acquireLocked(netState, pubHex, preferredIP, now)
+}
+
+// acquireLocked allocates/renews a lease for an already authorized member.
+// The caller must hold s.mu and must have checked effective membership.
+func (s *Server) acquireLocked(netState *networkRuntime, pubHex string, preferredIP *uint32, now time.Time) (*lease, time.Duration, []Member, error) {
 	netState.cleanupExpired(now)
 	leaseEntry := netState.leases[pubHex]
 	if leaseEntry == nil || !leaseEntry.expiresAt.After(now) {
@@ -772,7 +863,16 @@ func (s *Server) persistLocked() error {
 			Leases:   make(map[string]stateLease, len(rt.leases)),
 			Services: make(map[string][]stateService, len(rt.services)),
 			Gateways: make(map[string]stateGateway, len(rt.gateways)),
+			Members:  make(map[string]stateMember, len(rt.dynamicMembers)),
+			Invites:  stateInvitesFromRuntime(rt),
 		}
+		for key, member := range rt.dynamicMembers {
+			sn.Members[key] = stateMember{Name: member.Name}
+		}
+		for key := range rt.revoked {
+			sn.Revoked = append(sn.Revoked, key)
+		}
+		sort.Strings(sn.Revoked)
 		for key, leaseEntry := range rt.leases {
 			member, ok := rt.parsed.members[key]
 			if !ok {
@@ -989,11 +1089,14 @@ func buildRuntimes(parsed map[string]*parsedNetwork, order []string, ttl time.Du
 			return nil, fmt.Errorf("network %q is missing", id)
 		}
 		rt := &networkRuntime{
-			parsed:   pn,
-			leases:   make(map[string]*lease, len(pn.members)),
-			byIP:     make(map[uint32]string, len(pn.members)),
-			services: make(map[string][]Service),
-			gateways: make(map[string]gatewayRuntime),
+			parsed:         pn,
+			leases:         make(map[string]*lease, len(pn.members)),
+			byIP:           make(map[uint32]string, len(pn.members)),
+			services:       make(map[string][]Service),
+			gateways:       make(map[string]gatewayRuntime),
+			dynamicMembers: make(map[string]MemberConfig),
+			revoked:        make(map[string]struct{}),
+			invites:        make(map[string]*inviteRuntime),
 		}
 		serviceOwners := make([]string, 0, len(serviceSeeds[id]))
 		for owner := range serviceSeeds[id] {

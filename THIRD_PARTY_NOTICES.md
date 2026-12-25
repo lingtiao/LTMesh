@@ -10,6 +10,7 @@ components retain their own licenses:
 - golang.org/x/net v0.65.0 (indirect) — BSD-3-Clause
 - golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca (build-time `tool` dependency for gomobile/gobind) — BSD-3-Clause
 - golang.org/x/mod v0.44.0, golang.org/x/sync v0.25.0, golang.org/x/tools v0.54.0 (indirect, build-time) — BSD-3-Clause
+- github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e — MIT (local invitation QR generation; not bundled in clients or IPA)
 - XcodeGen 2.49.1 — MIT (macOS build-time project generator; not bundled in the IPA)
 
 P1, P2A, P2B, P3A, P3B, P3C and P3D did not add new Go module dependencies. P1 uses the
