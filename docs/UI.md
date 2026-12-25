@@ -36,5 +36,5 @@ Web 参考值如下。节点界面的文字和色阶略有调整；LuCI 沿用�
 
 1. 分别用 1440 与 390 CSS px、浅色与深色，检查 Tab/Enter、可见焦点、表单标签、表格最后一列、取消确认、空状态和请求失败后的重试。检查控制台，区分测试注入的故障、未登录的 LuCI 响应和应用异常。
 2. 在隔离控制面创建测试邀请，确认 QR 加载、关闭后链接和图像清除、列表不含 token、撤销后有效数减少；移除测试成员再按公钥恢复。验证时不要录制含邀请的页面。
-3. Linux 可按 `internal/manage/testdata/browser.cjs` 文件头说明运行 Playwright。它启动真实 Manager 和 HTTP Handler，核心为隔离实现；不证明 TUN、网关转发或真实租约成功。真实设备需另验启停、重连和路由清理。
+3. Linux 可按 `internal/manage/testdata/browser.cjs` 文件头说明运行 Playwright。它启动真实 Manager 和 HTTP Handler，核心为隔离实现；不证明 TUN、网关转发或真实租约成功。另用 Linux root 在隔离环境运行 `sh scripts/demo-manage-netns.sh`，覆盖真实 TUN、对端、网关规则、启停重启与清理；这两组检查不能替代实际部署网络的连通性验证。
 4. LuCI 须在两个目标版本重新打包安装后检查，不能以独立 HTML 代替。Android 在授权前后验证粘贴和系统深链，核对租约、断开和清理。iOS 的 IPA 编译、签名检查与 iPhone 实机入网分别记录，不互相替代。
