@@ -13,7 +13,7 @@ struct LtmeshApp: App {
 }
 
 final class VPNController: ObservableObject {
-    static let providerBundleID = "com.ltmesh.ios.tunnel"
+    static let providerBundleID = "top.lt12138.ltmesh.tunnel"
     @Published var status: NEVPNStatus = .disconnected
     @Published var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
@@ -505,6 +505,19 @@ struct ContentView: View {
         }
     }
 
+    private func clearInviteAfterConnect() {
+        guard !inviteConfig.isEmpty,
+              let data = inviteConfig.data(using: .utf8),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        object.removeValue(forKey: "invite")
+        guard let cleaned = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: cleaned, encoding: .utf8) else { return }
+        try? core.saveConfig(text)
+        inviteConfig = ""
+    }
+
     private func connect() {
         do {
             let config = try buildConfig()
@@ -518,6 +531,7 @@ struct ContentView: View {
                         message = "VPN 启动失败：\(error.localizedDescription)"
                     } else {
                         message = ""
+                        clearInviteAfterConnect()
                     }
                 }
             }

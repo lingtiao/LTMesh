@@ -30,7 +30,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.ltmesh.ios.join</string>
+			<string>top.lt12138.ltmesh.join</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>ltmesh</string>

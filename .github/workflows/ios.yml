@@ -162,8 +162,8 @@ jobs:
               "teamID": os.environ["TEAM_ID"],
               "compileBitcode": False,
               "provisioningProfiles": {
-                  "com.ltmesh.ios": os.environ["APP_PROFILE_NAME"],
-                  "com.ltmesh.ios.tunnel": os.environ["EXT_PROFILE_NAME"],
+                  "top.lt12138.ltmesh": os.environ["APP_PROFILE_NAME"],
+                  "top.lt12138.ltmesh.tunnel": os.environ["EXT_PROFILE_NAME"],
               },
           }
           Path("ios/build/ExportOptions.plist").write_bytes(plistlib.dumps(options))

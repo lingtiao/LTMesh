@@ -7,10 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_BUNDLE_ID = "com.ltmesh.ios"
-EXT_BUNDLE_ID = "com.ltmesh.ios.tunnel"
+APP_BUNDLE_ID = "top.lt12138.ltmesh"
+EXT_BUNDLE_ID = "top.lt12138.ltmesh.tunnel"
 TEAM_ID = "LTMESH01"
-APP_GROUP = "group.com.ltmesh.ios"
+APP_GROUP = "group.top.lt12138.ltmesh"
 APP_IDENTIFIER = f"{TEAM_ID}.{APP_BUNDLE_ID}"
 EXT_IDENTIFIER = f"{TEAM_ID}.{EXT_BUNDLE_ID}"
 

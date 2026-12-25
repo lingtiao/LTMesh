@@ -17,9 +17,9 @@ def main() -> None:
     groups = entitlements.get("com.apple.security.application-groups", [])
     if "packet-tunnel-provider" not in network:
         raise SystemExit("profile lacks packet-tunnel-provider")
-    if "group.com.ltmesh.ios" not in groups:
-        raise SystemExit("profile lacks group.com.ltmesh.ios")
-    print("check_profile: packet-tunnel-provider and group.com.ltmesh.ios present")
+    if "group.top.lt12138.ltmesh" not in groups:
+        raise SystemExit("profile lacks group.top.lt12138.ltmesh")
+    print("check_profile: packet-tunnel-provider and group.top.lt12138.ltmesh present")
 
 
 if __name__ == "__main__":

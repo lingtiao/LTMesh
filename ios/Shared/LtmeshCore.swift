@@ -12,7 +12,7 @@ enum CoreError: LocalizedError {
 }
 
 enum SharedStorage {
-    static let appGroupID = "group.com.ltmesh.ios"
+    static let appGroupID = "group.top.lt12138.ltmesh"
     static let configFileName = "config.json"
     static let identityFileName = "identity.json"
     static let providerConfigKey = "config_json"
