@@ -17,7 +17,7 @@ on:
       runner:
         description: "macOS runner label"
         type: string
-        default: "macos-15-intel"
+        default: "macos-15"
       release_tag:
         description: "Optional new release tag; leave empty for artifact only. Never use v0.4.0."
         type: string
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   ios:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
 
