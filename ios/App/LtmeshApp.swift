@@ -74,10 +74,10 @@ final class VPNController: ObservableObject {
                 protocolConfig = NETunnelProviderProtocol()
             }
             protocolConfig.providerBundleIdentifier = Self.providerBundleID
-            protocolConfig.serverAddress = "ltmesh"
+            protocolConfig.serverAddress = "LTMesh"
             protocolConfig.providerConfiguration = [SharedStorage.providerConfigKey: configJSON]
             manager.protocolConfiguration = protocolConfig
-            manager.localizedDescription = "ltmesh"
+            manager.localizedDescription = "LTMesh"
             manager.isEnabled = true
             manager.isOnDemandEnabled = false
 
@@ -125,13 +125,13 @@ final class VPNController: ObservableObject {
 
     var statusText: String {
         switch status {
-        case .connected: return "connected"
-        case .connecting: return "connecting"
-        case .disconnecting: return "disconnecting"
-        case .reasserting: return "reasserting"
-        case .disconnected: return "disconnected"
-        case .invalid: return "invalid"
-        @unknown default: return "unknown"
+        case .connected: return "已连接"
+        case .connecting: return "连接中"
+        case .disconnecting: return "断开中"
+        case .reasserting: return "重新连接中"
+        case .disconnected: return "未连接"
+        case .invalid: return "无效"
+        @unknown default: return "未知"
         }
     }
 }
@@ -183,15 +183,15 @@ struct ContentView: View {
                         Text(storageWarning).font(.footnote).foregroundColor(.orange)
                     }
                     joinCard
-                    Text("Settings").font(.title2.bold())
+                    Text("设置").font(.title2.bold())
                     settingsCard
-                    Button("Save configuration") { saveConfig() }
+                    Button { saveConfig() } label: { Label("保存配置", systemImage: "square.and.arrow.down") }
                         .buttonStyle(.bordered).disabled(starting)
                 }
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("ltmesh")
+            .navigationTitle("LTMesh")
             .onAppear { prepare() }
             .onOpenURL { url in importInviteLink(url.absoluteString) }
             .onChange(of: vpn.status) { _ in
@@ -212,21 +212,21 @@ struct ContentView: View {
 
     private var joinCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("One-click join", systemImage: "link").font(.headline)
-            SecureField("Paste ltmesh://join link", text: $inviteLinkInput)
+            Label("一键加入", systemImage: "link").font(.headline)
+            SecureField("粘贴 LTMesh 邀请链接", text: $inviteLinkInput)
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
-            Button("Import invite and connect") { importInviteLink(inviteLinkInput) }
+            Button { importInviteLink(inviteLinkInput) } label: { Label("导入邀请并连接", systemImage: "link.badge.plus") }
                 .buttonStyle(.bordered)
                 .disabled(!canImport || inviteLinkInput.isEmpty)
             if !canImport {
-                Text("Disconnect before joining another network.").font(.footnote)
+                Text("请先断开当前 VPN，再导入新邀请。").font(.footnote)
             }
             if !inviteConfig.isEmpty {
-                Text("Using imported configuration. Manual settings are inactive.")
+                Text("正在使用导入的配置，手动设置暂不可用。")
                     .font(.footnote).foregroundColor(.secondary)
-                Button("Switch to manual settings") { inviteConfig = "" }
+                Button { inviteConfig = "" } label: { Label("切换为手动设置", systemImage: "slider.horizontal.3") }
                     .disabled(!canImport)
             }
         }
@@ -235,34 +235,34 @@ struct ContentView: View {
 
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            DisclosureGroup("Identity") {
+            DisclosureGroup("身份") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Public key").font(.caption).foregroundColor(.secondary)
-                    Text(publicKey.isEmpty ? "Initializing…" : publicKey)
+                    Text("公钥").font(.caption).foregroundColor(.secondary)
+                    Text(publicKey.isEmpty ? "初始化中…" : publicKey)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
-                    TextField("Node name", text: $name).disabled(manualFieldsInactive)
+                    TextField("节点名称", text: $name).disabled(manualFieldsInactive)
                 }.padding(.top, 8)
             }
             Divider()
-            DisclosureGroup("Network") {
+            DisclosureGroup("网络") {
                 VStack(spacing: 8) {
-                    TextField("Control address (host:port)", text: $control)
-                    TextField("Control public key (64 hex)", text: $controlKey)
-                    TextField("Network ID", text: $network)
-                    TextField("Preferred virtual IP (optional)", text: $preferredIP)
-                    TextField("Rendezvous address (host:port)", text: $rendezvous)
-                    TextField("Rendezvous public key (64 hex)", text: $rendezvousKey)
-                    TextField("Relay address (host:port)", text: $relay)
-                    TextField("Relay public key (64 hex)", text: $relayKey)
+                    TextField("控制面地址（host:port）", text: $control)
+                    TextField("控制面公钥（64 位十六进制）", text: $controlKey)
+                    TextField("网络 ID", text: $network)
+                    TextField("首选虚拟 IP（可选）", text: $preferredIP)
+                    TextField("Rendezvous 地址（host:port）", text: $rendezvous)
+                    TextField("Rendezvous 公钥（64 位十六进制）", text: $rendezvousKey)
+                    TextField("Relay 地址（host:port）", text: $relay)
+                    TextField("Relay 公钥（64 位十六进制）", text: $relayKey)
                 }.padding(.top, 8).disabled(manualFieldsInactive)
             }
             Divider()
-            DisclosureGroup("Routes") { routes }
+            DisclosureGroup("路由") { routes }
             Divider()
-            DisclosureGroup("Advanced JSON") {
+            DisclosureGroup("高级 JSON") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Non-empty JSON overrides the form. Clear it to use manual fields.")
+                    Text("非空 JSON 会覆盖表单；清空后使用手动设置。")
                         .font(.footnote).foregroundColor(.secondary)
                     TextEditor(text: $advanced)
                         .frame(minHeight: 160)
@@ -272,11 +272,11 @@ struct ContentView: View {
                 }.padding(.top, 8)
             }
             Divider()
-            DisclosureGroup("Logs") {
+            DisclosureGroup("日志") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Button("Refresh extension logs") { refreshLogs() }
+                    Button { refreshLogs() } label: { Label("刷新扩展日志", systemImage: "arrow.clockwise") }
                         .disabled(vpn.status != .connected)
-                    Text(logs.isEmpty ? "No logs" : logs)
+                    Text(logs.isEmpty ? "暂无日志" : logs)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }.padding(.top, 8)
@@ -294,20 +294,28 @@ struct ContentView: View {
 
     private var routes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Force relay (skip direct P2P)", isOn: $forceRelay)
+            Toggle("强制使用中继（跳过直连 P2P）", isOn: $forceRelay)
                 .disabled(manualFieldsInactive)
-            Text("Only peers and authorized LAN routes use the VPN.")
+            Text("只有对端和已授权的 LAN 路由使用 VPN。")
                 .font(.footnote).foregroundColor(.secondary)
             ForEach(snapshot?.peers ?? [], id: \.virtualIp) { peer in
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(peer.name) · \(peer.virtualIp)/32").font(.subheadline.bold())
-                    Text(peer.connected ? (peer.path ?? "Online") : "Offline")
+                    Text(peer.connected ? pathLabel(peer.path) : "离线")
                     if let routes = peer.lanRoutes, !routes.isEmpty {
                         Text(routes.joined(separator: ", "))
                     }
                 }.font(.footnote)
             }
         }.padding(.top, 8)
+    }
+
+    private func pathLabel(_ path: String?) -> String {
+        switch path {
+        case "relay": return "中继"
+        case "direct": return "直连"
+        default: return path ?? "在线"
+        }
     }
 
     private func prepare() {
@@ -318,7 +326,7 @@ struct ContentView: View {
             let identity = try SharedStorage.identityPath()
             appGroupAvailable = storage.appGroupAvailable && identity.appGroupAvailable
             if !appGroupAvailable {
-                storageWarning = "App Group container unavailable. The extension receives config via providerConfiguration and uses its own identity path; check the extension logs."
+                storageWarning = "App Group 容器不可用；扩展将通过 providerConfiguration 接收配置并使用自己的身份路径，请检查扩展日志。"
             }
             _ = try core.initialize(configPath: storage.path, identityPath: identity.path, name: name)
             publicKey = try core.publicKey()
@@ -331,7 +339,7 @@ struct ContentView: View {
                 pendingInviteConfig = ""
                 _ = try core.validateConfig(pending)
                 apply(pending)
-                message = "Invite imported; connecting..."
+                message = "邀请已导入，正在连接…"
                 connect()
             }
         } catch {
@@ -342,7 +350,7 @@ struct ContentView: View {
     private func importInviteLink(_ rawLink: String) {
         let link = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         if link.isEmpty {
-            message = "Paste a ltmesh:// join link first"
+            message = "请先粘贴 LTMesh 邀请链接"
             return
         }
         do {
@@ -352,14 +360,14 @@ struct ContentView: View {
                   let network = profile["network"] as? String,
                   let invite = profile["invite"] as? String,
                   !control.isEmpty, !controlKey.isEmpty, !network.isEmpty, !invite.isEmpty else {
-                throw CoreError.message("incomplete join profile")
+                throw CoreError.message("邀请信息不完整")
             }
             let relay = profile["relay"] as? String ?? ""
             let relayKey = profile["relay_key"] as? String ?? ""
             let rendezvous = profile["rendezvous"] as? String ?? ""
             let serverKey = profile["server_key"] as? String ?? ""
             if relay.isEmpty && rendezvous.isEmpty {
-                throw CoreError.message("join profile needs relay or rendezvous")
+                throw CoreError.message("邀请需要包含 relay 或 rendezvous")
             }
             var config: [String: Any] = [
                 "name": (profile["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
@@ -381,21 +389,21 @@ struct ContentView: View {
             }
             let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
             guard let text = String(data: data, encoding: .utf8) else {
-                throw CoreError.message("unable to encode join profile")
+                throw CoreError.message("无法编码邀请信息")
             }
             inviteLinkInput = ""
             if !prepared {
                 pendingInviteConfig = text
-                message = "Invite imported; initializing identity..."
+                message = "邀请已导入，正在初始化身份…"
                 return
             }
             guard canImport else {
-                message = "Disconnect the current VPN before importing a new invite"
+                message = "请先断开当前 VPN 再导入新邀请"
                 return
             }
             _ = try core.validateConfig(text)
             apply(text)
-            message = "Invite imported; connecting..."
+            message = "邀请已导入，正在连接…"
             connect()
         } catch {
             message = error.localizedDescription
@@ -407,7 +415,7 @@ struct ContentView: View {
               components.scheme == "ltmesh", components.host == "join",
               let encoded = components.queryItems?.first(where: { $0.name == "profile" })?.value,
               !encoded.isEmpty else {
-            throw CoreError.message("not a valid ltmesh://join link")
+            throw CoreError.message("不是有效的 LTMesh 邀请链接")
         }
         var base64 = encoded
             .replacingOccurrences(of: "-", with: "+")
@@ -417,7 +425,7 @@ struct ContentView: View {
         guard let data = Data(base64Encoded: base64),
               let profile = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               (profile["v"] as? NSNumber)?.intValue == 1 else {
-            throw CoreError.message("invalid join profile payload")
+            throw CoreError.message("邀请内容无效")
         }
         return profile
     }
@@ -478,7 +486,7 @@ struct ContentView: View {
         }
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         guard let text = String(data: data, encoding: .utf8) else {
-            throw CoreError.message("unable to encode config")
+            throw CoreError.message("无法编码配置")
         }
         _ = try core.validateConfig(text)
         return text
@@ -488,7 +496,7 @@ struct ContentView: View {
         do {
             let config = try buildConfig()
             try core.saveConfig(config)
-            message = "Configuration saved"
+            message = "配置已保存"
         } catch {
             message = error.localizedDescription
         }
@@ -498,13 +506,13 @@ struct ContentView: View {
         do {
             let config = try buildConfig()
             try core.saveConfig(config)
-            message = "Configuring VPN..."
+            message = "正在配置 VPN…"
             starting = true
             vpn.connect(configJSON: config) { error in
                 DispatchQueue.main.async {
                     starting = false
                     if let error {
-                        message = "VPN start failed: \(error.localizedDescription)"
+                        message = "VPN 启动失败：\(error.localizedDescription)"
                     } else {
                         message = ""
                     }
@@ -533,7 +541,7 @@ struct ContentView: View {
 
     private func refreshLogs() {
         vpn.sendProviderMessage("logs") { data in
-            var text = "Extension logs unavailable"
+            var text = "无法获取扩展日志"
             if let data,
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let entries = object["entries"] as? [[String: Any]] {

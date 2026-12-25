@@ -30,12 +30,12 @@ struct TunnelSnapshot: Decodable {
 
     var controlSummary: String {
         if let lease {
-            let remaining = lease.remainingSeconds > 0 ? "\(lease.remainingSeconds)s" : "Expired"
+            let remaining = lease.remainingSeconds > 0 ? "\(lease.remainingSeconds) 秒" : "已过期"
             return "\(lease.network) · \(remaining)"
         }
         switch mode {
-        case "static": return "Static"
-        case "control": return "No lease"
+        case "static": return "静态"
+        case "control": return "无租约"
         default: return "—"
         }
     }
@@ -45,6 +45,6 @@ struct TunnelSnapshot: Decodable {
         let all = peers ?? []
         let online = all.filter(\.connected)
         let relayed = online.filter { $0.path == "relay" }
-        return "\(online.count)/\(all.count) online · \(relayed.count) relay"
+        return "\(online.count)/\(all.count) 在线 · \(relayed.count) 中继"
     }
 }

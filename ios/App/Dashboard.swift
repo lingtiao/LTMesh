@@ -39,30 +39,30 @@ struct Dashboard: View {
                 Button(action: refresh) {
                     Image(systemName: "arrow.clockwise").frame(width: 48, height: 48)
                 }
-                .accessibilityLabel("Refresh extension status")
+                .accessibilityLabel("刷新扩展状态")
                 .disabled(vpn.status != .connected)
             }
-            metric("Virtual IP", snapshot?.virtualIp?.isEmpty == false ? snapshot?.virtualIp : nil)
-            metric("Control / lease", snapshot?.controlSummary)
-            metric("Peers / relay", snapshot?.peerSummary)
+            metric("虚拟 IP", snapshot?.virtualIp?.isEmpty == false ? snapshot?.virtualIp : nil)
+            metric("控制面 / 租约", snapshot?.controlSummary)
+            metric("对端 / 中继", snapshot?.peerSummary)
             if let snapshot, !snapshot.state.isEmpty {
-                metric("Core", snapshot.state)
+                metric("核心", snapshot.state)
             } else if vpn.status == .connected {
-                Text("Extension status unavailable. Try refreshing.")
+                Text("无法获取扩展状态，请尝试刷新。")
                     .font(.footnote).foregroundColor(.secondary)
             }
             Button {
                 if canStop { confirmDisconnect = true } else { connect() }
             } label: {
-                Label(canStop ? "Disconnect" : "Connect", systemImage: "power")
+                Label(canStop ? "断开连接" : "连接", systemImage: "power")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 40)
             }
             .buttonStyle(.borderedProminent)
             .tint(canStop ? Color.red : Color.blue)
             .disabled(starting || vpn.status == .disconnecting)
-            .alert("Disconnect VPN?", isPresented: $confirmDisconnect) {
-                Button("Disconnect", role: .destructive) { if canStop { vpn.disconnect() } }
-                Button("Cancel", role: .cancel) {}
+            .alert("断开 VPN？", isPresented: $confirmDisconnect) {
+                Button("断开", role: .destructive) { if canStop { vpn.disconnect() } }
+                Button("取消", role: .cancel) {}
             }
         }
         .meshCard()
