@@ -7,12 +7,14 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.util.Base64;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -53,6 +55,9 @@ public class MainActivity extends Activity {
     private TextView logsView;
     private boolean polling;
     private boolean pendingConnect;
+    private String joinInvite = "";
+    private String pendingInviteConfig = "";
+    private String lastInviteLink = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,6 +65,7 @@ public class MainActivity extends Activity {
         buildUi();
         publicKeyView.setText("Initializing identity...");
         nameField.setText(defaultName());
+        processInviteIntent(getIntent());
         initExecutor.execute(() -> {
             try {
                 Engine loaded = CoreHolder.get(getApplicationContext());
@@ -75,6 +81,16 @@ public class MainActivity extends Activity {
                         showError("Config load failed: " + message(e));
                     }
                     publicKeyView.setText(publicKey);
+                    if (!pendingInviteConfig.isEmpty()) {
+                        String pending = pendingInviteConfig;
+                        pendingInviteConfig = "";
+                        try {
+                            populate(new JSONObject(pending));
+                            requestConnect();
+                        } catch (Exception e) {
+                            showError("Invite import failed: " + message(e));
+                        }
+                    }
                 });
             } catch (Throwable e) {
                 runOnUiThread(() -> showError("Core initialization failed: " + message(e)));
@@ -202,8 +218,95 @@ public class MainActivity extends Activity {
         relayField.setText(obj.optString("relay", ""));
         relayKeyField.setText(obj.optString("relay_key", ""));
         forceRelayField.setChecked(obj.optBoolean("force_relay", false));
+        joinInvite = obj.optString("invite", "");
+        advancedField.setText("");
         if (!obj.has("control") || obj.has("peers") || obj.has("services") || obj.has("lan_routes")) {
             advancedField.setText(obj.toString());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        processInviteIntent(intent);
+    }
+
+    private void processInviteIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) {
+            return;
+        }
+        Uri uri = intent.getData();
+        if (!"ltmesh".equals(uri.getScheme()) || !"join".equals(uri.getHost())) {
+            return;
+        }
+        String link = uri.toString();
+        if (link.equals(lastInviteLink)) {
+            return;
+        }
+        lastInviteLink = link;
+        try {
+            JSONObject profile = parseJoinProfile(uri);
+            JSONObject config = buildInviteConfig(profile);
+            String text = config.toString(2);
+            if (engine == null) {
+                pendingInviteConfig = text;
+                showError("Invite imported; initializing identity...");
+                return;
+            }
+            populate(config);
+            requestConnect();
+        } catch (Throwable t) {
+            showError("Invite import failed: " + message(t));
+        }
+    }
+
+    private JSONObject parseJoinProfile(Uri uri) throws Exception {
+        String encoded = uri.getQueryParameter("profile");
+        if (encoded == null || encoded.trim().isEmpty()) {
+            throw new IllegalArgumentException("join link has no profile");
+        }
+        byte[] raw = Base64.decode(encoded.trim(), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        JSONObject profile = new JSONObject(new String(raw, java.nio.charset.StandardCharsets.UTF_8));
+        if (profile.optInt("v", 0) != 1) {
+            throw new IllegalArgumentException("unsupported join profile version");
+        }
+        requireString(profile, "control");
+        requireString(profile, "control_key");
+        requireString(profile, "network");
+        requireString(profile, "invite");
+        if (profile.optString("relay").isEmpty() && profile.optString("rendezvous").isEmpty()) {
+            throw new IllegalArgumentException("join profile requires relay or rendezvous");
+        }
+        return profile;
+    }
+
+    private JSONObject buildInviteConfig(JSONObject profile) throws Exception {
+        JSONObject config = new JSONObject();
+        String profileName = profile.optString("name", "");
+        config.put("name", profileName.isEmpty() ? defaultName() : profileName);
+        config.put("control", profile.getString("control"));
+        config.put("control_key", profile.getString("control_key"));
+        config.put("network", profile.getString("network"));
+        config.put("invite", profile.getString("invite"));
+        String relay = profile.optString("relay", "");
+        if (!relay.isEmpty()) {
+            config.put("relay", relay);
+            config.put("relay_key", profile.optString("relay_key", ""));
+            config.put("force_relay", true);
+        }
+        String rendezvous = profile.optString("rendezvous", "");
+        if (!rendezvous.isEmpty()) {
+            config.put("rendezvous", rendezvous);
+            config.put("server_key", profile.optString("server_key", ""));
+        }
+        return config;
+    }
+
+    private static void requireString(JSONObject obj, String key) throws Exception {
+        String value = obj.optString(key, "");
+        if (value.trim().isEmpty()) {
+            throw new IllegalArgumentException("join profile missing " + key);
         }
     }
 
@@ -224,6 +327,9 @@ public class MainActivity extends Activity {
         put(obj, "relay_key", relayKeyField);
         if (forceRelayField.isChecked()) {
             obj.put("force_relay", true);
+        }
+        if (!joinInvite.isEmpty()) {
+            obj.put("invite", joinInvite);
         }
         return obj.toString(2);
     }

@@ -158,3 +158,10 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 - 没有自动重连、自动更新、账号/云托管、好友系统、精细流量统计 UI、复杂隧道协议设置；不做 iOS/macOS/Windows 网关。
 - Android 进程死亡/强制停止后不保留 VPN 会话；只有 Service 存活期间保持连接。P4B.1 已在 Android 14 模拟器验证 `onRevoke`/通知权限/通知 Stop/UI Disconnect/旋转；真实设备/OEM、`establish()` 返回 null、VPN 被其他应用占用时的失败路径、网络切换和 Android 直连路径仍需补验。Android 15 模拟器在 1.9 GiB 宿主上不稳定，未作为通过依据。
 - gomobile 生成的 Java 名称按 gomobile 当前规则（类 `Androidbridge`、方法首字母小写）；若工具版本变化，用 `scripts/build-android.sh` 重新生成 AAR 并以生成的 API 为准，不手改生成类。
+
+## 8. P5B 一键入网（代码已加入，构建/验收待执行）
+
+- `AndroidManifest.xml` 增加 `ltmesh://join` VIEW/BROWSABLE intent filter；`MainActivity` 处理冷启动/`onNewIntent`，解析 `ltmesh://join?profile=...`，生成控制模式配置并保留本地身份。
+- 客户端 `invite` 字段贯穿配置校验/保存；`mobile/androidbridge` 在配置含 `invite` 时先调用 control `Join`，已存在成员时由服务端按成员返回且不消耗邀请。
+- 导入后自动保存配置并请求 `VpnService` 授权；仍需要用户系统 VPN/通知授权弹窗。邀请 token 只保存在 app 私有配置/内存，不写日志，不在表单中显示。
+- 本阶段只完成 Go 侧测试与源码接入；Android SDK/JDK 环境本轮未重建，未生成新 APK，也未在模拟器/真机执行一键入网验收。不得将源码接入声明为 Android 真机通过。

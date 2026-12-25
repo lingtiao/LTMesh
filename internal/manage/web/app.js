@@ -620,6 +620,24 @@ function bindEvents() {
   $('restart-button').addEventListener('click', () => action('/api/core/restart', 'Restart core', 'Restart the local core and reinstall its TUN, routes, and gateway rules?'));
   $('status-panel').addEventListener('click', () => {});
   $('refresh-config-button').addEventListener('click', loadConfig);
+  $('join-button').addEventListener('click', async () => {
+    const link = ($('invite-link-input').value || '').trim();
+    if (!link) {
+      setMessage('invite-message', 'Paste a ltmesh://join link first.', true);
+      return;
+    }
+    try {
+      const view = await api('/api/join', { method: 'POST', body: JSON.stringify({ link }) });
+      $('invite-link-input').value = '';
+      setMessage('invite-message', 'Invite imported; configuration saved and core start requested.', false);
+      renderConfigView(view);
+      state.config = view.config || state.config;
+      renderConfigForm();
+      await refreshStatus();
+    } catch (err) {
+      setMessage('invite-message', 'Join failed: ' + err.message, true);
+    }
+  });
   $('add-peer-button').addEventListener('click', () => {
     state.config = readStructuredConfig();
     state.config.peers.push({ name: '', public_key: '', virtual_ip: '' });

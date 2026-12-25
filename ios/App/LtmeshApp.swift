@@ -154,6 +154,8 @@ struct ContentView: View {
     @State private var relayKey = ""
     @State private var forceRelay = true
     @State private var advanced = ""
+    @State private var inviteLinkInput = ""
+    @State private var pendingInviteConfig = ""
     @State private var publicKey = ""
     @State private var message = ""
     @State private var logs = ""
@@ -168,6 +170,17 @@ struct ContentView: View {
                     if !storageWarning.isEmpty {
                         Text(storageWarning).font(.footnote).foregroundColor(.orange)
                     }
+                }
+                Section("One-click join") {
+                    TextField("Paste invite link (ltmesh://join?...)", text: $inviteLinkInput)
+                        .autocapitalization(.none)
+                        .autocorrectionDisabled()
+                    Button("Import invite and connect") {
+                        importInviteLink(inviteLinkInput)
+                    }
+                    Text("Or open a ltmesh:// join link/QR on this device.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
                 Section("Node") {
                     TextField("Node name", text: $name)
@@ -219,6 +232,7 @@ struct ContentView: View {
             }
             .navigationTitle("ltmesh")
             .onAppear { prepare() }
+            .onOpenURL { url in importInviteLink(url.absoluteString) }
         }
     }
 
@@ -247,9 +261,97 @@ struct ContentView: View {
             if !config.isEmpty {
                 apply(config)
             }
+            if !pendingInviteConfig.isEmpty {
+                let pending = pendingInviteConfig
+                pendingInviteConfig = ""
+                advanced = pending
+                message = "Invite imported; connecting..."
+                connect()
+            }
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func importInviteLink(_ rawLink: String) {
+        let link = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        if link.isEmpty {
+            message = "Paste a ltmesh:// join link first"
+            return
+        }
+        do {
+            let profile = try parseJoinLink(link)
+            guard let control = profile["control"] as? String,
+                  let controlKey = profile["control_key"] as? String,
+                  let network = profile["network"] as? String,
+                  let invite = profile["invite"] as? String,
+                  !control.isEmpty, !controlKey.isEmpty, !network.isEmpty, !invite.isEmpty else {
+                throw CoreError.message("incomplete join profile")
+            }
+            let relay = profile["relay"] as? String ?? ""
+            let relayKey = profile["relay_key"] as? String ?? ""
+            let rendezvous = profile["rendezvous"] as? String ?? ""
+            let serverKey = profile["server_key"] as? String ?? ""
+            if relay.isEmpty && rendezvous.isEmpty {
+                throw CoreError.message("join profile needs relay or rendezvous")
+            }
+            var config: [String: Any] = [
+                "name": (profile["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
+                "control": control,
+                "control_key": controlKey,
+                "network": network,
+                "invite": invite,
+            ]
+            if !rendezvous.isEmpty {
+                config["rendezvous"] = rendezvous
+                config["server_key"] = serverKey
+            }
+            if !relay.isEmpty {
+                config["relay"] = relay
+                config["relay_key"] = relayKey
+                config["force_relay"] = true
+            }
+            let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw CoreError.message("unable to encode join profile")
+            }
+            _ = try core.validateConfig(text)
+            inviteLinkInput = ""
+            if !prepared {
+                pendingInviteConfig = text
+                message = "Invite imported; initializing identity..."
+                return
+            }
+            if vpn.status == .connected || vpn.status == .connecting {
+                message = "Disconnect the current VPN before importing a new invite"
+                return
+            }
+            advanced = text
+            message = "Invite imported; connecting..."
+            connect()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func parseJoinLink(_ link: String) throws -> [String: Any] {
+        guard let components = URLComponents(string: link),
+              components.scheme == "ltmesh", components.host == "join",
+              let encoded = components.queryItems?.first(where: { $0.name == "profile" })?.value,
+              !encoded.isEmpty else {
+            throw CoreError.message("not a valid ltmesh://join link")
+        }
+        var base64 = encoded
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padding = (4 - base64.count % 4) % 4
+        if padding > 0 { base64 += String(repeating: "=", count: padding) }
+        guard let data = Data(base64Encoded: base64),
+              let profile = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (profile["v"] as? NSNumber)?.intValue == 1 else {
+            throw CoreError.message("invalid join profile payload")
+        }
+        return profile
     }
 
     private func apply(_ config: String) {
@@ -257,7 +359,7 @@ struct ContentView: View {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
         }
-        if object["control"] as? String == nil || object["peers"] != nil || object["services"] != nil || object["lan_routes"] != nil {
+        if object["control"] as? String == nil || object["peers"] != nil || object["services"] != nil || object["lan_routes"] != nil || object["invite"] != nil {
             advanced = config
             return
         }

@@ -137,3 +137,10 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 6. 验证与 Linux/OpenWrt 节点直连或 relay、授权 TCP/ICMP、Stop/断开后的 TUN/扩展清理。
 
 以上流程已在 iPhone 14 Pro Max（iOS 16.6.1、TrollStore 2）上完成安装、PacketTunnel 连接、overlay ICMP/TCP、断开/系统关闭 VPN 清理、重连和 App 进程重建验证；未验证项见上一节。
+
+## 9. P5B 一键入网（代码已加入，构建/验收待执行）
+
+- App `Info.plist` 注册 `ltmesh://` URL scheme；SwiftUI `.onOpenURL` 和 App 内“One-click join”粘贴入口解析 `ltmesh://join?profile=...`。
+- 解析 profile 后构建设置 `invite` 的控制配置，调用既有 `validateConfig`/保存并自动 `Connect`；冷启动时先保存待导入配置，`prepare()` 完成后再连接。
+- 导入后在 App 内只显示直接状态；邀请 token 不写日志。已存在成员的失效/已用邀请由 control `Join` 按已授权成员处理；仍会走系统 VPN 授权。
+- 本阶段只完成 Swift 源码接入和 Go 侧 profile/control 测试；尚未通过 GitHub Actions 重新构建/签名 IPA，也未在 iPhone 上执行一键入网实机验收。不得将源码接入声明为真机通过。

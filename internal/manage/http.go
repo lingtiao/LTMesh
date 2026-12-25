@@ -132,6 +132,27 @@ func (h *httpHandler) handleAPI(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w)
 		}
+	case "/api/join":
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
+		data, ok := readBody(w, r, 64<<10)
+		if !ok {
+			return
+		}
+		var request struct {
+			Link string `json:"link"`
+		}
+		if err := json.Unmarshal(data, &request); err != nil || request.Link == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "link is required"})
+			return
+		}
+		view, err := h.manager.JoinInvite(request.Link)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "config": view})
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	case "/api/config/validate":
 		if !requireMethod(w, r, http.MethodPost) {
 			return

@@ -57,6 +57,7 @@
     <section id="config-panel" class="panel" hidden>
       <div class="panel-head"><h2>Configuration</h2><div class="actions"><button id="refresh-config-button" class="secondary">Reload from disk</button></div></div>
       <p id="config-message" class="message" role="status"></p>
+      <fieldset><legend>One-click join</legend><p class="muted">Paste a <code>ltmesh://join?profile=...</code> invite link or profile. The node identity is kept; the imported control config is saved and the core is started/restarted.</p><input id="invite-link-input" type="text" spellcheck="false" autocomplete="off" placeholder="ltmesh://join?profile=..."><div class="actions"><button id="join-button" class="primary" type="button">Import invite and start</button></div><p id="invite-message" class="message" role="status"></p></fieldset>
       <div id="structured-config">
         <fieldset><legend>Node and transport</legend><div class="form-grid">
           <label>Mode<select id="cfg-mode"><option value="control">control (auto IP)</option><option value="static">static peers</option></select></label>
