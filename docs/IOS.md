@@ -91,7 +91,7 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 5. `ios/scripts/check_entitlements.py` 读取 `codesign -d --entitlements :-`，断言 application-identifier/team/networkextension/app group，以及 Info.plist bundle ID/NSExtension；
 6. 复制 `Payload/ltmesh.app` 并 zip 成 `ltmesh-<version>-ios-trollstore.ipa`，输出 `.sha256`。
 
-不使用 `ldid`、不交付 unsigned IPA。ad-hoc entitlements 被 iOS/`nesessionmanager` 接受与否必须在真实 TrollStore 设备上验证。
+不使用 `ldid`、不交付 unsigned IPA。ad-hoc entitlements 已在 iPhone 14 Pro Max / iOS 16.6.1 / TrollStore 2 上被接受并启动 PacketTunnel；其他 iOS/TrollStore 版本仍需验证。
 
 ## 6. GitHub Actions
 
@@ -117,17 +117,17 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 - GitHub Actions run [51564556705](https://github.com/lingtiao/LTMesh/actions/runs/51564556705)（commit `d656f16`）成功：实际 runner 为 macOS ARM64 GitHub Actions runner，Xcode 16.4（16F6），iPhoneOS18.5 SDK；`macos-15-intel` 排队/不可用后改用 workflow input `runner=macos-15`，并记录该替代。Go c-archive、XcodeGen 2.49.1、无签名 App/Extension 构建、ad-hoc codesign、entitlements 检查、IPA 检查和 artifact 上传均成功。
 - 实际 IPA：`dist/ios/ltmesh-0.4.0-ios-trollstore.ipa`，7,050,593 字节，SHA-256 `030e0aa0eddd2ebeda40274c09e4bf4486024396c893a484ffe06156b929539a`；app bundle `com.ltmesh.ios`、extension `com.ltmesh.ios.tunnel`、版本 0.4.0、最低 iOS 15.0。IPA 含 `Payload/ltmesh.app/ltmesh` 与 `Payload/ltmesh.app/PlugIns/PacketTunnel.appex/PacketTunnel`；未含 identity/config/token/profile/p12/Wintun/log。
 - CI entitlements 检查输出：app `identifier=LTMESH01.com.ltmesh.ios team=LTMESH01 networkextension=['packet-tunnel-provider'] app_groups=['group.com.ltmesh.ios']`；extension `identifier=LTMESH01.com.ltmesh.ios.tunnel team=LTMESH01 networkextension=['packet-tunnel-provider'] app_groups=['group.com.ltmesh.ios']`；`codesign --verify --deep --strict` 通过。
-- 企业签名分支未实际运行（无证书/profile）；TrollStore 真机安装/PacketTunnel 连接未验证，因此本交付不能声明 iOS VPN 已可用。
+- **TrollStore 真机关键验收通过（iPhone 14 Pro Max、iOS 16.6.1、TrollStore 2）**：通过 BHF-b 公网 control（`203.88.112.227:8780`）/relay（`203.88.112.227:8779`，force relay）和 Linux `host-peer`（`10.240.0.11`）测试网络，App Group `group.com.ltmesh.ios` 共享身份，iOS 取得 `10.240.0.10`。观察到 control lease、relay 会话、host-peer `peer connected`；Linux 对端 ping 3/3 成功（约 170–240 ms）；Safari 经 overlay 访问 `http://10.240.0.11:9090/` 返回 200（TCP/ACL 数据面）。App 内 Disconnect 与 iOS 设置中关闭 VPN 均导致 host-peer disconnected、relay session closed、ping 失败；两次重新 Connect 成功；App 进程重建后 VPN 仍保持连接且 ping 仍通。该结果同时确认 App Group 身份共享和 synthetic entitlements 在此 iOS/TrollStore 环境被接受。
 
-### 未执行/阻塞
+### 仍未验证/边界
 
-- **TrollStore 真实设备安装未验证**，因此不能声称 TrollStore VPN/PacketTunnel 已可用。需要设备上确认：TrollStore 安装、App Group 容器是否可用、`NEVPNManager`/`NETunnelProviderManager` 授权、PacketTunnel 启动、Go core 运行、虚拟 IP/peer 路由、control/rendezvous/relay 连接、Linux 对端 ICMP/TCP，以及 Stop/强停/Extension 终止清理。
-- 真实 iOS 版本/OEM、设备型号、TrollStore 版本和 entitlement 结果待记录。
+- 未验证 iOS 网络切换、直连或 rendezvous（本轮仅 force relay）、客户端访问 OpenWrt/Linux LAN 网关、真实 App Store/TestFlight；未做 iOS instrumentation/自动化测试。
+- synthetic entitlements/App Group 的接受仅在该 iPhone 14 Pro Max、iOS 16.6.1、TrollStore 2 上验证，其他设备/iOS/TrollStore 版本未知。
 - 企业签名分支未实际运行（无证书/profile）。
-- 未做 iOS 真机 instrumentation/自动化测试；Swift 仅由 CI 编译和 codesign 验证。
-- 无 App Store/TestFlight、无 macOS 客户端、无 iOS LAN 网关/forwarding/NAT、无服务代理、无账号/自动更新/云托管、无自动重连。
+- Swift 运行时行为仅通过真实设备手工流程和 CI 编译验证，没有单元测试；Go 侧有 iostest 单测。
+- 无 macOS 客户端、iOS LAN 网关/forwarding/NAT、服务代理、账号/自动更新/云托管、自动重连。
 
-## 8. 用户侧安装步骤（待真机验证）
+## 8. 用户侧安装步骤（已在 iPhone 14 Pro Max / iOS 16.6.1 / TrollStore 2 验证）
 
 1. 从 GitHub Actions artifact 下载 `ltmesh-<version>-ios-trollstore.ipa` 和 `.sha256`。
 2. 核对 SHA-256；在已安装 TrollStore 的 iPhone 上通过 TrollStore 打开 IPA 安装。
@@ -136,4 +136,4 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 5. 若连接失败，检查 Extension 日志（App 的 Refresh extension status/logs）以及是否出现 App Group 不可用 warning；如 App Group 不可用，使用 Extension 自身公钥完成 control 成员配置。
 6. 验证与 Linux/OpenWrt 节点直连或 relay、授权 TCP/ICMP、Stop/断开后的 TUN/扩展清理。
 
-在真机验收前，本交付只能声明“CI 构建、ad-hoc 签名、IPA 结构与 entitlements 检查完成”，不能声明 TrollStore VPN 已通过。
+以上流程已在 iPhone 14 Pro Max（iOS 16.6.1、TrollStore 2）上完成安装、PacketTunnel 连接、overlay ICMP/TCP、断开/系统关闭 VPN 清理、重连和 App 进程重建验证；未验证项见上一节。
