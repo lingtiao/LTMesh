@@ -128,7 +128,7 @@ async function refreshStatus() {
     return block;
   };
   $("advertised").replaceChildren(endpoint("控制面", adv.control), endpoint("中继", adv.relay, adv.relay_key),
-    endpoint("Rendezvous（打洞）", adv.rendezvous, adv.server_key), endpoint("强制中继", adv.force_relay ? "开启" : "关闭"));
+    endpoint("打洞服务", adv.rendezvous, adv.server_key), endpoint("强制中继", adv.force_relay ? "开启" : "关闭"));
   if (!adv.control) $("advertised").append(element("div", "请先设置 --advertise-control 再创建邀请。"));
   networks = status.networks || [];
   const total = key => networks.reduce((sum, n) => sum + n[key], 0);
