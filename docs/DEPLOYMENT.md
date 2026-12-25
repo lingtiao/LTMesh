@@ -2,6 +2,8 @@
 
 本文覆盖本地管理界面、配置/状态目录、Linux systemd、Windows 登录任务、OpenWrt procd/fw4 和发布包。核心协议与安全边界见 [`DESIGN.md`](DESIGN.md)、[`PROTOCOL.md`](PROTOCOL.md) 和 [`WINTUN.md`](WINTUN.md)。
 
+**P6 节点界面**：登录后在 Overview 启停核心，Status 查看租约，Peers、Services 和 LAN routes 分别查看实际状态。One-click join 会替换配置并启动或重启核心，请先核对来源。Configuration 默认使用表单；编辑高级 JSON 后请先应用到表单，校验后再保存。已导入的邀请不会回填到 JSON 编辑器，不能把该文本当成完整凭据备份。Logs 可过滤、限制条数和复制；非安全上下文可能需要手动选择复制。见[界面规范](UI.md)。
+
 ## 1. 构建与发布包
 
 要求 Go 1.27.0；不要求 CGO。仓库根目录的 `VERSION` 是唯一版本来源（当前 `0.4.0`），构建脚本把它注入 `internal/version.Version`。

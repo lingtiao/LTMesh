@@ -2,6 +2,8 @@
 
 P5A 为 `ltmesh-control` 增加管理 HTTP/UI、邀请链接和动态成员加入协议。它不改变数据面协议、mesh/ACL/relay/rendezvous 行为；旧客户端的 `acquire`/`renew`/`sync` 流程继续工作。
 
+**P6 管理流程**：登录后在 Overview 查看控制服务与只读 advertised 参数。在 Networks 按名称、ID 或 CIDR 过滤，选择网络后切换 Members、Invites、Leases、Services、LAN routes 和 Join history。Active invites 单独统计仍有效的邀请，All invites 是包含历史记录的总数。邀请创建后请立即安全交付链接或二维码；关闭面板后不能从列表取回。撤销邀请不能代替移除已加入的成员。操作前请核对网络与目标，失败时先刷新确认状态，再决定是否重试写操作。
+
 ## 1. 进程与默认端口
 
 - Control QUIC：默认 `0.0.0.0:7780`（原行为）
