@@ -47,11 +47,11 @@ Windows TUN 通过用户在运行环境中提供的 `wintun.dll` 动态接入：
 
 - P5A 控制面管理后台与一键加入：`ltmesh-control --admin-listen` 本地/LAN WebUI/API、邀请（SHA-256 hash、TTL、一次性/有限次数、撤销）、`join` 协议、动态成员/撤销/lease 持久化、加入链接/二维码 profile；管理后台 token 与节点 manage token 分离。测试通过；P5.1 真实浏览器页面点击验收已通过。
 - P5B 客户端/节点一键配置：iOS `ltmesh://` URL scheme 与邀请链接导入、Android deep link、Linux `ltmeshd --manage` WebUI 邀请导入；客户端加入后自动获取 IP/启动 VPN/核心。Go 测试通过；Android 已在 Windows Android 14 模拟器完成本机一键入网（新身份、无管理员预添加、lease、VPN、relay 对端 ping）；iOS 构建与真机一键入网仍待验收。
-- P5C OpenWrt 原生 LuCI：菜单/ACL/JS 视图、本机 helper（node manage token 不暴露浏览器）、邀请导入、状态/启停/日志；包依赖与内容检查脚本已更新。OpenWrt 24.10/25.12 包构建与 VM 验收尚未执行。
+- P5C OpenWrt 原生 LuCI：菜单/ACL/JS 视图、本机 helper（node manage token 不暴露浏览器）、邀请导入、状态/启停/日志；包依赖与内容检查脚本已更新。OpenWrt 24.10.8 `.ipk` 与 25.12.7 `.apk` 已用官方 SDK 构建，均通过包检查，并在 QEMU 24.10.8/25.12.7 VM 中完成 LuCI 登录、邀请导入、control/lease、启停和日志验收（见 docs/OPENWRT.md）。
 
-- P5.1 验收闭环：管理后台已用 Chrome/Playwright 真实验收（登录、邀请 QR/链接、撤销、成员移除/恢复、过期/已用状态、CSP/CSRF/CORS、无控制台错误）；join profile `force_relay` 默认为 false，客户端重连优先 Acquire、仅 unauthorized 回退 Join；a3d183b 的移除成员旧邀请拒绝回归通过。iOS CI 构建/iPhone 真机一键入网和 OpenWrt SDK/LuCI VM 验收仍需补齐；Android 已在本机 Windows Android 14 模拟器验证一键入网，修复了 `ApplyLease` 残留 `invite` 导致有效配置校验失败的问题（fca5df4）。
+- P5.1 验收闭环：管理后台已用 Chrome/Playwright 真实验收（登录、邀请 QR/链接、撤销、成员移除/恢复、过期/已用状态、CSP/CSRF/CORS、无控制台错误）；join profile `force_relay` 默认为 false，客户端重连优先 Acquire、仅 unauthorized 回退 Join；a3d183b 的移除成员旧邀请拒绝回归通过。iOS CI 构建/iPhone 真机一键入网仍需补齐；Android 已在本机 Windows Android 14 模拟器验证一键入网；OpenWrt 24.10.8/25.12.7 SDK 包构建和 QEMU LuCI 验收已完成；修复了 `ApplyLease` 残留 `invite` 这一有效配置校验问题（fca5df4），以及 OpenWrt 无 config 时 manager 不启动和 helper 退出码问题（8f87186、566bc10）。
 
-当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS 生产化发布/App Store/TestFlight、macOS 桌面；Android 和 iOS 都不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 原生 LuCI 已加入但尚未构建/实测，`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
+当前**不包含**：账号/激活、断线重连、默认出口/WAN 代理、公网 NAT、服务代理/用户态 TCP 栈、远程管理/云托管、Windows 原生托盘/服务、自动升级、iOS 生产化发布/App Store/TestFlight、macOS 桌面；Android 和 iOS 都不实现 LAN 网关；单个 `ltmeshd` 进程本轮只加入一个控制面网络，服务端可以管理多个网络且网络间隔离；运行中成员列表变化需重启节点生效。relay 不是通用代理，不按任意 `IP:port` 转发；多 peer 模式使用节点级单 relay 连接上的多个会话，不做跨节点路由；Windows 作为 LAN 网关的 IPv4 forwarding/NAT 未实现；OpenWrt 原生 LuCI 已构建并在 QEMU 24.10.8/25.12.7 VM 验证；`.apk` 未签名（需 `--allow-untrusted` 或管理员自签）。
 
 ## 平台矩阵
 

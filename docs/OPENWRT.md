@@ -206,6 +206,17 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:17781/api/status
 - 本轮 x86_64 虚拟机实测；arm64/armv7 仅 Go 构建配置/交叉编译验证，未生成或实测对应架构包/VM。
 - 需要 `kmod-tun`、`kmod-veth`（仅测试 LAN netns 需要，不是包依赖）、`ip-full`、`firewall4`、`nftables-json`、`uci`；OpenWrt 内核配置须提供 TUN 和所需 netfilter/nftables 模块（依赖包/镜像提供）。
 - 不提供 OpenWrt 原生 `iptables` 网关；桌面/服务器 Linux 继续使用 iptables 后端。Windows LAN 网关仍不实现。
-- P5C 已加入原生 LuCI 页面（`/www/luci-static/resources/view/ltmesh.js`）、菜单/ACL、本机 helper `/usr/libexec/ltmesh-luci` 和包安装/检查脚本更新。LuCI 浏览器只调用受限 rpcd/file RPC；helper 在本机读取 `/etc/ltmesh/management.token` 调用 7781 API，浏览器不接触 node manage token，不暴露 LAN CGI 代理。邀请导入通过 0600 临时 JSON 文件和 helper 完成，导入后删除。**本轮未重新获取 OpenWrt SDK/镜像，未构建 24.10 ipk 或 25.12 apk，也未在 OpenWrt 24.10/25.12 VM 上执行 LuCI 局域网访问、邀请导入、启停和日志验收；包依赖（新增 luci-base/rpcd/curl）也需在 SDK/feed 环境重新验证。** 因此不能声明 P5C 已通过。P5C 之前的 OpenWrt 网关/包验证记录见上一节。
+- P5C 已加入原生 LuCI 页面（`/www/luci-static/resources/view/ltmesh.js`）、菜单/ACL、本机 helper `/usr/libexec/ltmesh-luci` 和包安装/检查脚本更新。LuCI 浏览器只调用受限 rpcd/file RPC；helper 在本机读取 `/etc/ltmesh/management.token` 调用 7781 API，浏览器不接触 node manage token，不暴露 LAN CGI 代理。邀请导入通过 0600 临时 JSON 文件和 helper 完成，导入后删除。P5C 的 SDK 构建与 VM 验收见第 10 节。
 - 不做默认出口/WAN 代理、跨节点路由、服务代理/用户态 TCP 栈、动态热更新、断线重连、账号、云托管、自动升级、移动端；不改变 P0–P3E 的协议、ACL、控制面或安全边界。
 - 管理 token 是 root-only 本地凭据；通过 SSH 隧道时不要把 7781 暴露到 WAN。`/etc/ltmesh` 是持久配置区，管理 token/身份/配置必须按 0600 权限保护。
+
+## 10. P5C 原生 LuCI 构建与 VM 验收（2026-12-25）
+
+- 官方 SDK：OpenWrt 24.10.8 x86_64（GCC 13.3.0/musl）与 25.12.7 x86_64（GCC 14.3.0/musl）；分别构建
+  `ltmesh-0.4.0-openwrt-24.10-amd64.ipk`（SHA-256 `5117bcdf6b051ece9dc51c51d3608e9876a51711f5782ab2b59af182de9fbae1`）和
+  `ltmesh-0.4.0-openwrt-25.12-amd64.apk`（SHA-256 `272d114e505fa4a69478ad284e8eda973808a37914f244d22585f59fff7f8071`）。
+- `scripts/check-openwrt-package.py` 对两个包均通过：9/12 个文件、依赖 `kmod-tun ip-full firewall4 nftables-json uci luci-base rpcd curl`、无真实身份/token/日志/密钥。
+- 24.10.8 VM：`opkg install` 成功；无 config 时 manager 仍启动并创建 0600 `management.token`（修复 `8f87186`）；LuCI 登录后打开 `/admin/network/ltmesh`，导入邀请无需先有 config；control connected、lease `10.240.0.11`、peer `linux-peer 10.240.0.10 connected path=relay`；页面 Stop/Start 可清理并恢复，日志可见。helper 退出码修复 `566bc10`。
+- 25.12.7 VM：`apk add --allow-untrusted` 成功；manager 无 config 启动；LuCI 登录、邀请导入、control connected、lease `10.240.0.10`、Stop/Start 和页面刷新后状态正常。25.12 SDK feeds 对 `openappid`/`knot-resolver`/`snort3`/`gensio` 存在无关递归依赖警告，本地构建移除了这些未使用包的 feed 链接；不影响 ltmesh 包。
+- 验证环境为 BHF-b KVM 的隔离 QEMU user-net VM（24.10.8/25.12.7）；VM 网络为测试用静态 `10.0.2.15` 和 hostfwd；未验证真实物理 LAN 网桥。`.apk` 未签名，仍需 `--allow-untrusted` 或管理员自签。
+- LuCI 页面提供状态、control/lease、peer/relay、服务/LAN 路由、启停/重启、邀请导入、脱敏日志；页面不再直接暴露 node manage token。Android/iOS 客户端以外的 OpenWrt 节点现在有原生 LuCI 入口。
