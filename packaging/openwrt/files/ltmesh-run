@@ -73,7 +73,13 @@ reset_before_start() {
 }
 
 trap 'cleanup; exit 0' TERM INT
-reset_before_start || { echo "ltmesh: failed to reset fw4 include state" >&2; exit 1; }
+# Without a config the manager still needs to run so LuCI can import an
+# invite. Do not install gateway fw4 state until a config exists.
+if [ -f "$STATE/config.json" ]; then
+	reset_before_start || { echo "ltmesh: failed to reset fw4 include state" >&2; exit 1; }
+else
+	inactive_files || true
+fi
 
 /usr/sbin/ltmeshd --manage --manage-auto-restart \
 	--config "$STATE/config.json" \
