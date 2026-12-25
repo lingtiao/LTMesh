@@ -24,6 +24,7 @@ import (
 	"ltmesh/internal/control"
 	"ltmesh/internal/gateway"
 	"ltmesh/internal/identity"
+	"ltmesh/internal/joinprofile"
 	"ltmesh/internal/manage"
 	"ltmesh/internal/mesh"
 	"ltmesh/internal/tun"
@@ -124,6 +125,17 @@ func (e *Engine) PublicKey() string {
 
 // ExportPublicKey is an explicit alias used by the Android UI.
 func (e *Engine) ExportPublicKey() string { return e.PublicKey() }
+
+// ParseJoinLink validates the same profile as other clients. The returned JSON
+// contains the invite and is for in-memory import only. Never echo parser errors.
+func ParseJoinLink(link string) (string, error) {
+	profile, err := joinprofile.ParseLink(link)
+	if err != nil {
+		return "", errors.New("invalid join link")
+	}
+	data, err := json.Marshal(profile)
+	return string(data), err
+}
 
 // LoadConfig reads the app-private config JSON. A missing file is reported as
 // an empty string so a first-run UI can create one.

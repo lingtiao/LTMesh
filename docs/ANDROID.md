@@ -1,4 +1,6 @@
-# ltmesh Android 客户端（P4B / P4B.1）
+# ltmesh Android 客户端（P6B / P6C）
+
+当前使用与验收见[第 9 节](#p6-android)。第 6、8 节保留历史版本结果，不代表本轮重测范围。
 
 Android 客户端在 App 进程内运行现有 Go 核心，通过 `android.net.VpnService` 获取 TUN fd，再把 fd 交给 Go。它不启动 `ltmeshd` 外部进程，不使用 `/dev/net/tun`、不执行 `ip` 命令、不要求 root；协议、控制面、rendezvous、relay、E2E、mesh/ACL 逻辑全部复用现有 Go 包。
 
@@ -169,4 +171,17 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 - 本次验收使用 `appops set com.ltmesh.android ACTIVATE_VPN allow` 预授权，未在本轮重新点击系统 VPN/通知授权弹窗；P4B.1 已覆盖首次弹出/拒绝路径。UI Disconnect 在本轮一键入网链路中未重新点击，清理验证使用进程强停；P4B.1 已验证 UI Disconnect。真实 Android 设备/OEM、Android 直连、网络切换、客户端使用的 LAN 网关路由仍未验证。iOS 构建与真机一键入网、OpenWrt 包/LuCI VM 仍待验收。
 - fca5df4 修复：`ApplyLease`/`ApplyRoutes` 生成静态有效配置时清除 `invite`，避免 `control` 字段已清空但 `invite` 仍触发 control 模式校验；否则一键加入后会出现 `validate control-synced config: control is required when control-mode fields are set`。
 
-- P5B UI 说明：Android 的一键入口是系统 `ltmesh://join` 深链/`onNewIntent`；App 内没有单独的邀请链接粘贴框或二维码扫描入口（iOS/Linux/OpenWrt 页面有显式入口）。按 P5B 最低要求（至少一种导入方式）深链已满足，但若要求各客户端 UI 完全对齐，Android 仍需补充 App 内粘贴/扫码 UI。
+<a id="p6-android"></a>
+
+## 9. P6B / P6C：加入网络、日常操作与验收
+
+1. **加入**：长按输入框粘贴管理员给出的完整 `ltmesh://join?profile=…`，点「导入并连接」。也可在系统中打开同格式链接。两条路径共用 `Androidbridge.parseJoinLink` → `joinprofile.ParseLink`，限制 4096 字节，校验版本、网络、地址、公钥及邀请。仅接受可信来源，核对确认框中的网络与控制地址；已有配置需确认覆盖。取消不会保存或连接。不自动读取剪贴板，不含扫码或相机权限；建议导入后清理系统剪贴板。
+2. **状态**：首次连接按系统提示处理通知权限和 VPN 授权。连接后查看虚拟 IP、租约剩余与总时长、对端及直连/中继路径、本机服务和对端发布的 LAN 路由。无对端时即使已获得租约也不代表端到端连通。点「断开连接」并确认，或使用原前台通知的 Stop；重新连接使用已保存配置。
+3. **设置**：可复制本机公钥，配置名称、control、网络、首选 IP、rendezvous、relay 与强制中继。先断开再修改；高级 JSON 非空时优先于表单，按核心校验规则保存。已有配置保存需确认，控制地址、公钥、网络变化不会自动携带旧邀请。清除仅删除本机配置，不删除身份，也不撤销服务端成员。配置读写与核心状态、日志采集在后台线程执行。
+4. **日志**：手动刷新查看近期记录；界面再过滤凭证关键词和长标识。请勿公开原始日志、配置、身份、剪贴板内容或带邀请的截图。界面跟随系统深浅色；未调整 `LtmeshVpnService`、通知或路由策略。
+
+**2026-12-25 验收**：Linux 上 `go test -tags androidtest ./mobile/androidbridge ./internal/joinprofile` 通过（含有效邀请往返及超长、错误输入不回显）。按第 2 节重新生成四 ABI AAR，Gradle 8.9 / JDK 17 `assembleDebug` 和 `apksigner verify` 通过。调试包 `dist/android/ltmesh-p6-debug.apk`，SHA-256 `69e65ae9e818bbac4bf7ddb341b6f5771bf322294e4173cc40e7a01f796c581f`；不用于生产分发。不要复用旧 AAR，新界面依赖新增桥接方法。
+
+Android 14（API 34，x86_64）只读模拟器全新安装，使用宿主环回临时 control/relay 和测试网络：验证空邀请拒绝、系统剪贴板粘贴、确认导入、通知与 VPN 授权、动态租约及 `tun0`（`10.201.0.10/32`，MTU 1200）、日志刷新且无本次邀请或链接、切深色后 TUN 保持、断开取消/确认、TUN 移除、设置保存、运行中 VIEW 深链触发覆盖确认并取消、原配置重连、清除取消/确认及身份文件保留。结束时没有残留 VPN service，事件缓冲中未见本应用 ANR 或 crash。
+
+**本轮边界**：单客户端，只验证了对端、服务、LAN 的空状态；未复测跨端流量、真实中继/直连路径、非空服务和 LAN 路由、冷启动深链、通知 Stop、权限撤销、设备切网、Android 15 或 OEM 真机。

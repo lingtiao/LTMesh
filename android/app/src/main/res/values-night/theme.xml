@@ -1,0 +1,13 @@
+<resources>
+    <color name="primary">#91baff</color>
+    <color name="background">#101722</color>
+    <color name="surface">#1c2737</color>
+    <color name="ink">#edf3ff</color>
+    <color name="secondary">#bac9dd</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
