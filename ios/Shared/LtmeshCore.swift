@@ -16,6 +16,8 @@ enum SharedStorage {
     static let configFileName = "config.json"
     static let identityFileName = "identity.json"
     static let providerConfigKey = "config_json"
+    static let statusFileName = "status.json"
+    static let logsFileName = "logs.json"
 
     static func appGroupBase() -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)

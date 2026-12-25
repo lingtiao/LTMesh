@@ -22,10 +22,42 @@ struct TunnelSnapshot: Decodable {
     let peers: [Peer]?
 
     static func decode(_ data: Data?) -> TunnelSnapshot? {
-        guard let data else { return nil }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try? decoder.decode(Self.self, from: data)
+        guard let data,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let state = object["state"] as? String, !state.isEmpty else {
+            return nil
+        }
+        let leaseObject = object["lease"] as? [String: Any]
+        let lease = leaseObject.map { leaseObject in
+            Lease(
+                network: leaseObject["network"] as? String ?? "",
+                remainingSeconds: intValue(leaseObject["remaining_seconds"])
+            )
+        }
+        let peerObjects = object["peers"] as? [[String: Any]]
+        let peers = peerObjects?.map { peer in
+            Peer(
+                name: peer["name"] as? String ?? "",
+                virtualIp: peer["virtual_ip"] as? String ?? "",
+                connected: (peer["connected"] as? Bool) ?? ((peer["connected"] as? NSNumber)?.boolValue ?? false),
+                path: peer["path"] as? String,
+                lanRoutes: peer["lan_routes"] as? [String]
+            )
+        }
+        return TunnelSnapshot(
+            state: state,
+            mode: object["mode"] as? String,
+            virtualIp: object["virtual_ip"] as? String,
+            lease: lease,
+            peers: peers
+        )
+    }
+
+    private static func intValue(_ value: Any?) -> Int {
+        if let number = value as? NSNumber { return number.intValue }
+        if let value = value as? Int { return value }
+        if let value = value as? String { return Int(value) ?? 0 }
+        return 0
     }
 
     var controlSummary: String {

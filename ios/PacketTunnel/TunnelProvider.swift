@@ -5,7 +5,9 @@ import Darwin
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let core = LtmeshCore.shared
     private let ioQueue = DispatchQueue(label: "com.ltmesh.ios.packet-bridge")
+    private let statusQueue = DispatchQueue(label: "com.ltmesh.ios.status")
     private let stateLock = NSLock()
+    private var statusTimer: DispatchSourceTimer?
 
     private var running = false
     private var readSource: DispatchSourceRead?
@@ -165,6 +167,42 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         stateLock.unlock()
         startPacketFlowRead()
         startCoreReadSource()
+        startStatusPublisher()
+    }
+
+    private func startStatusPublisher() {
+        stopStatusPublisher()
+        let timer = DispatchSource.makeTimerSource(queue: statusQueue)
+        timer.schedule(deadline: .now(), repeating: 2)
+        timer.setEventHandler { [weak self] in self?.publishState() }
+        statusTimer = timer
+        timer.resume()
+    }
+
+    private func stopStatusPublisher() {
+        statusTimer?.cancel()
+        statusTimer = nil
+    }
+
+    private func publishState() {
+        guard let base = try? SharedStorage.base() else { return }
+        if let status = try? core.status(),
+           let data = try? JSONSerialization.data(withJSONObject: status) {
+            writeShared(base.url.appendingPathComponent(SharedStorage.statusFileName), data)
+        }
+        if let entries = try? core.logs(limit: 120),
+           let data = try? JSONSerialization.data(withJSONObject: ["entries": entries]) {
+            writeShared(base.url.appendingPathComponent(SharedStorage.logsFileName), data)
+        }
+    }
+
+    private func writeShared(_ url: URL, _ data: Data) {
+        do {
+            try data.write(to: url, options: .atomic)
+            SharedStorage.secureFile(url.path)
+        } catch {
+            NSLog("ltmesh: status file write failed: \(error.localizedDescription)")
+        }
     }
 
     private func startPacketFlowRead() {
@@ -238,6 +276,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func stopPacketBridge() {
+        stopStatusPublisher()
         stateLock.lock()
         running = false
         stateLock.unlock()

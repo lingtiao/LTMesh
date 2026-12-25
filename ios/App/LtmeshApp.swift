@@ -198,6 +198,9 @@ struct ContentView: View {
                 message = ""
                 logs = ""
                 refreshExtension()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    if vpn.status == .connected { refreshExtension() }
+                }
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { refreshExtension() }
@@ -523,11 +526,45 @@ struct ContentView: View {
         }
     }
 
+    private func sharedFile(_ name: String) -> URL? {
+        guard let base = try? SharedStorage.base() else { return nil }
+        return base.url.appendingPathComponent(name)
+    }
+
+    private func readSharedStatus() -> TunnelSnapshot? {
+        guard let path = sharedFile(SharedStorage.statusFileName),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: path.path),
+              let modified = attributes[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) < 10,
+              let data = try? Data(contentsOf: path) else {
+            return nil
+        }
+        return TunnelSnapshot.decode(data)
+    }
+
+    private func parseLogs(_ data: Data?) -> String {
+        guard let data,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = object["entries"] as? [[String: Any]] else {
+            return "无法获取扩展日志"
+        }
+        return entries.map { entry in
+            let time = entry["time"] as? String ?? ""
+            let level = entry["level"] as? String ?? ""
+            let line = entry["message"] as? String ?? entry["line"] as? String ?? ""
+            return "\(time) \(level) \(line)"
+        }.joined(separator: "\n")
+    }
+
     private func refreshExtension() {
         let id = UUID()
         requestID = id
         guard vpn.status == .connected else {
             snapshot = nil
+            return
+        }
+        if let shared = readSharedStatus() {
+            snapshot = shared
             return
         }
         vpn.sendProviderMessage("status") { data in
@@ -540,18 +577,14 @@ struct ContentView: View {
     }
 
     private func refreshLogs() {
+        if let path = sharedFile(SharedStorage.logsFileName),
+           let data = try? Data(contentsOf: path) {
+            let text = parseLogs(data)
+            if vpn.status == .connected { logs = text }
+            return
+        }
         vpn.sendProviderMessage("logs") { data in
-            var text = "无法获取扩展日志"
-            if let data,
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let entries = object["entries"] as? [[String: Any]] {
-                text = entries.map { entry in
-                    let time = entry["time"] as? String ?? ""
-                    let level = entry["level"] as? String ?? ""
-                    let line = entry["message"] as? String ?? entry["line"] as? String ?? ""
-                    return "\(time) \(level) \(line)"
-                }.joined(separator: "\n")
-            }
+            let text = parseLogs(data)
             DispatchQueue.main.async {
                 if vpn.status == .connected { logs = text }
             }
