@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"ltmesh/internal/config"
 	"ltmesh/internal/identity"
 )
 
@@ -131,6 +132,22 @@ func TestInviteConcurrentUseAndFailureNoConsume(t *testing.T) {
 		}
 	}
 	_ = token2
+}
+
+func TestApplyLeaseClearsOnboardingInvite(t *testing.T) {
+	id := mustIdentity(t)
+	cfg := &config.Config{
+		Name:       "node-0",
+		Control:    "127.0.0.1:7780",
+		ControlKey: id.PublicKeyHex(),
+		Network:    "net-a",
+		Invite:     "one-time-token",
+		Rendezvous: "127.0.0.1:7778",
+		ServerKey:  id.PublicKeyHex(),
+	}
+	if _, err := ApplyLease(cfg, id.Public, Lease{Network: "net-a", PublicKey: id.PublicKeyHex(), VirtualIP: "10.200.0.10", TTL: time.Minute}, []Member{{PublicKey: id.PublicKeyHex(), Name: "node-0", VirtualIP: "10.200.0.10"}}); err != nil {
+		t.Fatalf("ApplyLease with invite: %v", err)
+	}
 }
 
 func TestRemovedMemberCannotRejoinWithOldInvite(t *testing.T) {

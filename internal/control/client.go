@@ -452,6 +452,7 @@ func ApplyRoutes(cfg *config.Config, localKey ed25519.PublicKey, routes []Route)
 		return nil, errors.New("config and local public key are required")
 	}
 	effective := *cfg
+	effective.Invite = ""
 	effective.Peers = append([]config.Peer(nil), cfg.Peers...)
 	for i := range effective.Peers {
 		effective.Peers[i].LANRoutes = nil
@@ -702,6 +703,7 @@ func ApplyLease(cfg *config.Config, localKey ed25519.PublicKey, lease Lease, mem
 	effective.Control = ""
 	effective.ControlKey = ""
 	effective.Network = ""
+	effective.Invite = ""
 	effective.PreferredVirtualIP = ""
 	effective.VirtualIP = localIP.String()
 	effective.Peers = peers
