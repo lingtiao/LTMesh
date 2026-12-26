@@ -28,10 +28,15 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
+# Stop and unregister every multi-network instance task ("ltmesh Management (<net>)").
+Get-ScheduledTask -TaskName 'ltmesh Management (*)' -ErrorAction SilentlyContinue | ForEach-Object {
+    Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
 Get-CimInstance Win32_Process -Filter "Name='ltmeshd.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($StateDir) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-foreach ($name in @('ltmeshd.exe', 'ltmesh-server.exe', 'ltmesh-relay.exe', 'ltmesh-control.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'uninstall.ps1')) {
+foreach ($name in @('ltmeshd.exe', 'ltmesh-server.exe', 'ltmesh-relay.exe', 'ltmesh-control.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'uninstall.ps1', 'ltmesh-networks.ps1')) {
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir $name)
 }
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir 'docs\DEPLOYMENT.md')
@@ -40,8 +45,8 @@ try {
     if ($programs) { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $programs 'ltmesh Management.url') }
 } catch { }
 if ($Purge) {
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ConfigDir, $StateDir
-    Write-Host 'Removed ltmesh binaries, logon task, and configuration/state (purge).'
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ConfigDir, $StateDir, (Join-Path $ConfigDir 'networks'), (Join-Path $ConfigDir 'networks-state')
+    Write-Host 'Removed ltmesh binaries, logon tasks, and configuration/state (purge).'
 } else {
     Write-Host "Removed ltmesh binaries and logon task. Preserved configuration/state: $ConfigDir, $StateDir"
     Write-Host 'Use -Purge to remove those directories as well. The supplied wintun.dll was never installed by this package and was not touched.'

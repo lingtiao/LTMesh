@@ -24,6 +24,8 @@ Linux tar.gz 内容顶层为 `ltmesh-<version>-linux-amd64/`：
 ```text
 bin/ltmeshd, ltmesh-server, ltmesh-relay, ltmesh-control
 share/ltmesh/ltmesh.service
+share/ltmesh/ltmesh@.service        # 多网络实例模板单元（ltmesh@<net>.service）
+share/ltmesh/ltmesh-networks.sh     # 多网络实例管理脚本（安装为 /usr/bin/ltmesh-networks）
 share/ltmesh/install.sh
 share/ltmesh/uninstall.sh
 config.example.json
@@ -36,6 +38,7 @@ Windows zip 内容顶层为 `ltmesh-<version>-windows-amd64/`：
 bin/ltmeshd.exe, ltmesh-server.exe, ltmesh-relay.exe, ltmesh-control.exe
 install.ps1
 uninstall.ps1
+ltmesh-networks.ps1               # 多网络实例管理脚本（安装到 %ProgramFiles%\ltmesh）
 config.example.json
 VERSION, README.md, LICENSE, THIRD_PARTY_NOTICES.md, docs/DEPLOYMENT.md
 ```
@@ -90,7 +93,7 @@ sudo ./share/ltmesh/install.sh
 
 安装脚本：
 
-- 复制二进制到 `/usr/bin`、文档到 `/usr/share/doc/ltmesh`、systemd unit 到 `/lib/systemd/system/ltmesh.service`；
+- 复制二进制到 `/usr/bin`、文档到 `/usr/share/doc/ltmesh`、systemd unit 到 `/lib/systemd/system/ltmesh.service`；另安装模板单元 `/lib/systemd/system/ltmesh@.service` 和多网络脚本 `/usr/bin/ltmesh-networks`（源文件缺失时跳过）；
 - 创建 `/etc/ltmesh`（0750）、`/var/lib/ltmesh`（0700）；
 - 复制示例配置，不覆盖已有 `config.example.json`；不创建 `config.json`；
 - 只在 `/var/lib/ltmesh/identity.json` 不存在时执行 `ltmeshd --identity ... --print-key` 创建身份（不覆盖已有身份）；
@@ -125,6 +128,8 @@ sudo ./share/ltmesh/uninstall.sh --purge    # 额外删除 /etc/ltmesh 与 /var/
 ```
 
 隔离验证或非系统安装：`./share/ltmesh/install.sh --prefix /tmp/root --no-systemd`，再用同前缀 `uninstall.sh`，不会触碰宿主 `/usr` 或 systemd。脚本不修改 WAN 默认路由，也不删除用户自有防火墙规则；核心退出只删除自己的 `LTM3D-*` 链/跳转并恢复 `ip_forward`。
+
+多网络实例（同一主机运行多个网络）：`ltmesh@<net>.service` 模板单元使用 `/etc/ltmesh/networks/<net>.json`、`/etc/ltmesh/networks/<net>.env`（`LTMESH_MANAGE_ADDR`）、`/var/lib/ltmesh/networks/<net>/identity.json` 和同名状态目录。用 `ltmesh-networks add <net> <config.json>` 创建并启动，`ltmesh-networks list|start|stop|restart|remove|status` 管理；每个实例的 config 必须使用不同的 `tun` 名称。单实例 `ltmesh.service` 不受影响。详见 [`USAGE.md`](USAGE.md) 第 5.1 节。
 
 ## 5. Windows 安装/后台运行
 

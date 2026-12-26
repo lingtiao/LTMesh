@@ -31,6 +31,9 @@ if (Test-Path (Join-Path $source 'docs\DEPLOYMENT.md')) {
     Copy-Item -Force (Join-Path $source 'docs\DEPLOYMENT.md') (Join-Path $InstallDir 'docs\DEPLOYMENT.md')
 }
 Copy-Item -Force (Join-Path $source 'uninstall.ps1') (Join-Path $InstallDir 'uninstall.ps1')
+if (Test-Path (Join-Path $source 'ltmesh-networks.ps1')) {
+    Copy-Item -Force (Join-Path $source 'ltmesh-networks.ps1') (Join-Path $InstallDir 'ltmesh-networks.ps1')
+}
 if (Test-Path (Join-Path $source 'config.example.json')) {
     Copy-Item -Force (Join-Path $source 'config.example.json') (Join-Path $ConfigDir 'config.example.json') -ErrorAction SilentlyContinue
 }

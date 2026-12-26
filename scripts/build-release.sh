@@ -39,12 +39,17 @@ cp "$ROOT/packaging/config.example.json" "$STAGE/windows/$WINDOWS_NAME/config.ex
 cp "$ROOT/packaging/linux/install.sh" "$STAGE/linux/$LINUX_NAME/share/ltmesh/install.sh"
 cp "$ROOT/packaging/linux/uninstall.sh" "$STAGE/linux/$LINUX_NAME/share/ltmesh/uninstall.sh"
 cp "$ROOT/packaging/linux/ltmesh.service" "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh.service"
+cp "$ROOT/packaging/linux/ltmesh@.service" "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh@.service"
+cp "$ROOT/scripts/ltmesh-networks.sh" "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh-networks.sh"
 cp "$ROOT/packaging/windows/install.ps1" "$STAGE/windows/$WINDOWS_NAME/install.ps1"
 cp "$ROOT/packaging/windows/uninstall.ps1" "$STAGE/windows/$WINDOWS_NAME/uninstall.ps1"
+cp "$ROOT/scripts/ltmesh-networks.ps1" "$STAGE/windows/$WINDOWS_NAME/ltmesh-networks.ps1"
 chmod 0755 "$STAGE/linux/$LINUX_NAME/share/ltmesh/install.sh" \
 	"$STAGE/linux/$LINUX_NAME/share/ltmesh/uninstall.sh" \
+	"$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh-networks.sh" \
 	"$STAGE/linux/$LINUX_NAME/bin/"*
-chmod 0644 "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh.service"
+chmod 0644 "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh.service" \
+	"$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh@.service"
 
 mkdir -p "$DIST"
 # Fixed mtimes/owners make the tar order deterministic for a given source tree.

@@ -31,11 +31,15 @@ if [ -z "$PREFIX" ] && [ "$(id -u)" != "0" ]; then
 fi
 if [ "$NO_SYSTEMD" = "0" ] && [ -z "$PREFIX" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 	systemctl disable --now ltmesh.service >/dev/null 2>&1 || true
+	# Stop and disable every multi-network instance of the template unit.
+	for unit in $(systemctl list-units --all --plain --no-legend 'ltmesh@*.service' 2>/dev/null | awk '{print $1}'); do
+		systemctl disable --now "$unit" >/dev/null 2>&1 || true
+	done
 fi
-for bin in ltmeshd ltmesh-server ltmesh-relay ltmesh-control; do
+for bin in ltmeshd ltmesh-server ltmesh-relay ltmesh-control ltmesh-networks; do
 	rm -f "$PREFIX/usr/bin/$bin"
 done
-rm -f "$PREFIX/lib/systemd/system/ltmesh.service"
+rm -f "$PREFIX/lib/systemd/system/ltmesh.service" "$PREFIX/lib/systemd/system/ltmesh@.service"
 rm -rf "$PREFIX/usr/share/doc/ltmesh"
 rm -f "$PREFIX/etc/ltmesh/config.example.json"
 if [ "$NO_SYSTEMD" = "0" ] && [ -z "$PREFIX" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

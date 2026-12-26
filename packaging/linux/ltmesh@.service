@@ -1,0 +1,25 @@
+[Unit]
+Description=ltmesh local management and core (%i)
+Documentation=file:///usr/share/doc/ltmesh/USAGE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+EnvironmentFile=/etc/ltmesh/networks/%i.env
+ExecStart=/usr/bin/ltmeshd --manage --config /etc/ltmesh/networks/%i.json --identity /var/lib/ltmesh/networks/%i/identity.json --manage-state-dir /var/lib/ltmesh/networks/%i --manage-addr ${LTMESH_MANAGE_ADDR}
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ltmesh-%i
+
+[Install]
+WantedBy=multi-user.target

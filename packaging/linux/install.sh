@@ -37,6 +37,9 @@ install -d -m 0755 "$PREFIX/lib/systemd/system"
 for bin in ltmeshd ltmesh-server ltmesh-relay ltmesh-control; do
 	install -m 0755 "$PKG_ROOT/bin/$bin" "$PREFIX/usr/bin/$bin"
 done
+if [ -f "$PKG_ROOT/share/ltmesh/ltmesh-networks.sh" ]; then
+	install -m 0755 "$PKG_ROOT/share/ltmesh/ltmesh-networks.sh" "$PREFIX/usr/bin/ltmesh-networks"
+fi
 for doc in README.md LICENSE THIRD_PARTY_NOTICES.md; do
 	if [ -f "$PKG_ROOT/$doc" ]; then
 		install -m 0644 "$PKG_ROOT/$doc" "$PREFIX/usr/share/doc/ltmesh/$doc"
@@ -60,6 +63,21 @@ if [ -n "$PREFIX" ]; then
 	chmod 0644 "$UNIT_DST"
 else
 	install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+fi
+
+UNIT_TEMPLATE_SRC="$PKG_ROOT/share/ltmesh/ltmesh@.service"
+UNIT_TEMPLATE_DST="$PREFIX/lib/systemd/system/ltmesh@.service"
+if [ -f "$UNIT_TEMPLATE_SRC" ]; then
+	if [ -n "$PREFIX" ]; then
+		sed -e "s|/usr/bin/ltmeshd|$PREFIX/usr/bin/ltmeshd|g" \
+			-e "s|/etc/ltmesh|$PREFIX/etc/ltmesh|g" \
+			-e "s|/var/lib/ltmesh|$PREFIX/var/lib/ltmesh|g" \
+			-e "s|/usr/share/doc/ltmesh|$PREFIX/usr/share/doc/ltmesh|g" \
+			"$UNIT_TEMPLATE_SRC" >"$UNIT_TEMPLATE_DST"
+		chmod 0644 "$UNIT_TEMPLATE_DST"
+	else
+		install -m 0644 "$UNIT_TEMPLATE_SRC" "$UNIT_TEMPLATE_DST"
+	fi
 fi
 
 # Create an identity only when none exists. Existing identity material is never

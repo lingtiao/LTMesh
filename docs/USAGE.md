@@ -123,6 +123,73 @@ token 位于：
 
 Windows 还需要用户自备 `wintun.dll`，在管理界面设置 DLL 路径或安装时传入 `-WintunDll`。TUN 需要管理员权限；Windows 不实现 LAN 网关转发/NAT。
 
+## 5.1 多网络：同一台 Linux / Windows 同时运行多个网络
+
+一个 `ltmeshd` 进程只服务一个网络（一个 config、一个 TUN、一个管理端口）。要同时连接多个网络，就在同一主机上运行多个**相互独立**的实例：每个实例有自己的 config、identity、state/token、TUN 名称和 `127.0.0.1:<端口>` 管理地址。
+
+> 注意：控制面里每个网络用同一个设备公钥注册；不同实例使用不同 identity 就是不同设备。换 identity 需要新的邀请码/数字码。手机端（iOS/Android）是 profile 切换，同一时间只能连一个 VPN。
+
+### Linux（systemd 模板 `ltmesh@<net>`）
+
+安装包会安装 `/usr/bin/ltmesh-networks` 和 `/lib/systemd/system/ltmesh@.service`。
+
+```sh
+# 先准备该网络对应的 config（包含 control、network、tun 等字段，tun 名不要和别的实例重复）
+ltmesh-networks add net2 /path/to/net2.json
+
+# 查看实例、状态和各自的管理地址
+ltmesh-networks list
+
+# 启停全部实例
+ltmesh-networks start
+ltmesh-networks stop
+ltmesh-networks restart
+
+# 删除一个实例（停用并删除该实例的 config/identity/state）
+ltmesh-networks remove net2
+```
+
+行为说明：
+
+- 配置文件：`/etc/ltmesh/networks/<net>.json`
+- 身份：`/var/lib/ltmesh/networks/<net>/identity.json`（新建时自动生成 0600）
+- 状态/token：`/var/lib/ltmesh/networks/<net>/`（`management.token` 首次启动后生成）
+- 管理地址：`/etc/ltmesh/networks/<net>.env` 的 `LTMESH_MANAGE_ADDR=127.0.0.1:<端口>`，端口从 7790 起自动分配
+- 单个实例单元：`systemctl status ltmesh@net2`、`journalctl -u ltmesh@net2`
+- 每个实例的 config 里必须使用不同的 `tun` 名称（例如 `ltmesh0`/`ltmesh1`），否则内核 TUN 设备冲突
+- 单实例的 `ltmesh.service` 与 `/etc/ltmesh/config.json` 不受多网络脚本影响
+
+### Windows（计划任务）
+
+发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
+
+```powershell
+# 添加并启动一个网络实例（config 里的 tun 名不要与其他实例重复）
+.\ltmesh-networks.ps1 add net2 C:\work\net2.json -StartNow
+
+# 查看
+.\ltmesh-networks.ps1 list
+.\ltmesh-networks.ps1 status net2
+
+# 启停
+.\ltmesh-networks.ps1 stop net2
+.\ltmesh-networks.ps1 start net2
+.\ltmesh-networks.ps1 startall
+.\ltmesh-networks.ps1 stopall
+
+# 删除
+.\ltmesh-networks.ps1 remove net2
+```
+
+行为说明：
+
+- 配置：`%ProgramData%\ltmesh\networks\<net>\<net>.json`
+- 身份/状态：`%ProgramData%\ltmesh\networks-state\<net>\`（受限权限：Administrators + SYSTEM）
+- 管理地址：`%ProgramData%\ltmesh\networks\<net>\<net>.port` 记录端口，从 7790 起
+- 登录任务：`ltmesh Management (<net>)`；`-NoStartupTask` 可只登记配置不创建任务
+- Wintun DLL 可用 `-WintunDll <path>` 在添加时写入该实例设置
+- 卸载脚本会停止并注销所有 `ltmesh Management (*)` 任务
+
 ## 6. OpenWrt
 
 安装对应版本包：

@@ -7,13 +7,13 @@ P4C 实现个人使用的 iOS 客户端：SwiftUI App + PacketTunnel NetworkExte
 ## 1. 架构
 
 ```text
-SwiftUI App (com.ltmesh.ios)
+SwiftUI App (top.lt12138.ltmesh)
   ├─ Go c-archive: identity/config/validate (不启动 core)
   ├─ NETunnelProviderManager / providerConfiguration(vpn config JSON)
-  └─ App Group: group.com.ltmesh.ios (config.json + identity.json)
+  └─ App Group: group.top.lt12138.ltmesh (identity.json, config.json, networks.json)
              │
              ▼
-PacketTunnel.appex (com.ltmesh.ios.tunnel)
+PacketTunnel.appex (top.lt12138.ltmesh.tunnel)
   NEPacketTunnelProvider
     ├─ Go c-archive (ioslib)
     │    identity/config → control acquire → PrepareVPN
@@ -67,7 +67,8 @@ C API 构建与符号检查由 workflow 执行（`nm -gU` 检查 `ltmesh_engine_
 
 ## 4. App/Extension 共享配置与身份
 
-- App Group：`group.com.ltmesh.ios`。路径 `identity.json`、`config.json`，0600。
+- App Group：`group.top.lt12138.ltmesh`。路径 `identity.json`、`config.json`、`networks.json`，0600。
+- 自 0.4.6 起 Bundle ID/App Group 改为 `top.lt12138.ltmesh` / `group.top.lt12138.ltmesh`（原 `com.ltmesh.ios` 下的旧身份与 0.4.6 新容器不共享，需用新数字码/邀请重新加入）。`networks.json` 保存多个网络 profile，`config.json` 保存当前网络。
 - App 通过 Go c-archive 初始化身份、校验/保存配置、显示公钥/状态；App 不启动 core、不建立 TUN。
 - Extension 的 `providerConfiguration` 传配置 JSON（无身份私钥）；App Group 是主路径。
 - 如果 TrollStore 上 App Group 容器不可用，Extension 记录错误并使用 `providerConfiguration` 的配置 + Extension 自己的 identity 容器（通过 `FileManager` 的 applicationSupport 路径），App 也会显示 warning；不会静默丢失配置。此时 App 与 Extension 的身份可能不同，需要在设备上查明并让 control 成员使用 Extension 公钥；该 fallback 尚未在真实设备上验证。
@@ -77,10 +78,10 @@ C API 构建与符号检查由 workflow 执行（`nm -gU` 检查 `ltmesh_engine_
 
 `ios/App/App.entitlements` 和 `ios/PacketTunnel/PacketTunnel.entitlements` 都包含：
 
-- `com.apple.application-identifier`: `LTMESH01.com.ltmesh.ios` / `LTMESH01.com.ltmesh.ios.tunnel`
+- `com.apple.application-identifier`: `LTMESH01.top.lt12138.ltmesh` / `LTMESH01.top.lt12138.ltmesh.tunnel`
 - `com.apple.developer.team-identifier`: `LTMESH01`
 - `com.apple.developer.networking.networkextension`: `packet-tunnel-provider`
-- `com.apple.security.application-groups`: `group.com.ltmesh.ios`
+- `com.apple.security.application-groups`: `group.top.lt12138.ltmesh`
 
 Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scripts/sign_trollstore.sh`：
 
@@ -153,3 +154,12 @@ Workflow 先 `xcodebuild` 以 no-codesign 构建 App/Extension，然后 `ios/scr
 - One-click join 支持粘贴邀请链接或由系统打开 `ltmesh://join?profile=...`，不集成扫码或相机权限。保留 P5B 验证、保存、自动发起连接及系统授权流程。粘贴字段掩码显示，导入配置不回填到 JSON 编辑器；如需手工修改，断开后点 Switch to manual settings，再保存或连接（手工表单不带邀请）。
 - Settings 下的 Identity 只展示公钥并可设置节点名；Network 配置 control、网络、地址和 rendezvous/relay；Routes 设置 Force relay 并列出运行中的 peer、路径及授权 LAN 前缀；Advanced JSON 非空时覆盖手工表单；Logs → Refresh extension logs 按需获取扩展脱敏日志，不随状态轮询读取。
 - **验证边界**：Windows 上通过 App 三个 Swift 文件的 Tree-sitter 语法解析、两份 Info.plist 和两份 entitlements 的 plist 解析、URL scheme、App Group、PacketTunnel 权限、导入与连接入口静态检查。语法解析不做 Swift 类型检查。[P6B GitHub Actions](https://github.com/lingtiao/LTMesh/actions/runs/51753538116) 在 macOS 15 Intel 上编译 Release、生成 ad-hoc 签名 TrollStore IPA 并检查主程序、PacketTunnel.appex、App Group 和 packet-tunnel-provider；验证分支相对 edf8a09 仅增加临时 workflow，未发布 Release。iPhone 实机测试按要求暂缓，仍需在真机复核冷/热启动链接、粘贴入网、系统 VPN 授权、断开重连、租约更新、静态模式、路由与日志、深浅色及大字号布局。
+
+## 11. P7：多网络与数字加入码（0.4.6）
+
+- 源文件 `ios/App/NetworkProfiles.swift` 维护多个网络 profile 并存于 App Group 的 `networks.json`；首页「网络」区可选择当前网络并切换（同一时间只保留一个 VPN 连接，切换即替换配置并重连）。
+- 数字加入码：输入 10 位数字码，经 `GET https://control.lt12138.top/api/join-codes/{码}` 取得 join profile 后按原流程加入；旧 `ltmesh://join?profile=…` 长链接仍兼容。
+- 状态/日志通过 App Group 文件通道在 App 与 Extension 之间共享。
+- 0.4.6 Bundle ID `top.lt12138.ltmesh`、Extension `top.lt12138.ltmesh.tunnel`、App Group `group.top.lt12138.ltmesh`；新 Bundle/App Group 产生新身份，加入网络需要新数字码。
+- CI：[run 51915209790](https://github.com/lingtiao/LTMesh/actions/runs/51915209790)（commit 3b7c534）成功，产出 artifact `ltmesh-0.4.6-ios-trollstore`（7.77 MB，Actions 页面显示的 artifact digest 为 `sha256:24647291ae60945b6ee9e751de34a853f948a4b74cefd0ca395894a72d04c911`）。artifact 下载需要 GitHub 登录，当前本地 `dist/ios` 仍为最新 0.4.5，尚未取得 0.4.6 IPA 做 bundle/extension/App Group 本地检查。
+- 真机多网络/数字码验收未完成。

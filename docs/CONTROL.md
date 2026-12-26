@@ -57,11 +57,13 @@ API 路由：
 | GET | `/`、`/admin.js`、`/admin.css` | 本地 WebUI 资源 |
 | GET | `/api/health` | 健康检查（无认证） |
 | GET | `/api/status` | 网络概览、control 公钥、advertised 配置 |
+| POST | `/api/networks` | 新建网络；body `id, name, cidr, pool_start, pool_end`；写回 `control.json`，重启后保留 |
 | GET | `/api/networks/{id}` | 成员、lease、邀请、服务/路由详情 |
-| POST | `/api/networks/{id}/invites` | 创建邀请；body `name, ttl_seconds, max_uses`；一次性返回 token/link/QR |
+| POST | `/api/networks/{id}/invites` | 创建邀请；body `name, ttl_seconds, max_uses`；一次性返回 `code/token/link/qr` |
 | POST | `/api/networks/{id}/invites/{invite}/revoke` | 撤销邀请 |
 | POST | `/api/networks/{id}/members` | 添加/恢复成员；body `name, public_key` |
 | POST | `/api/networks/{id}/members/remove` | 移除/撤销成员；body `public_key` |
+| GET | `/api/join-codes/{code}` | 公开的数字加入码解析（无认证、只读），返回该邀请的 join profile |
 
 ## 3. 成员模型与持久化
 
@@ -93,7 +95,7 @@ API 路由：
 
 1. 若客户端已是有效成员：分配/续租 lease，返回成员，不消耗邀请；过期/已用/撤销 token 不影响已存在成员
 2. 否则校验邀请：
-   - 32 字节随机 token 的 SHA-256 hash 与 state 中 hash 常量时间比较
+   - 邀请 token 为 10 位数字加入码（旧的长随机 token 与长链接仍兼容）；state 中只保存其 SHA-256 hash，常量时间比较
    - 撤销/过期/次数耗尽分别返回 `invite_revoked`/`invite_expired`/`invite_exhausted`
    - 成员上限/地址池耗尽/名称冲突/无效参数时不消耗邀请
 3. 原子地在控制面锁内分配 IP、添加动态成员、记录 invite 使用、持久化状态
@@ -126,6 +128,8 @@ API 路由：
 - 至少包含 relay 或 rendezvous，并成对要求 key；否则无法建立 peer 连接，管理后台会拒绝创建
 - 不包含私钥、admin token 或节点 manage token
 - 管理后台创建邀请时本地生成 QR PNG 和 link；创建后不再存储 clear token，因此列表/详情不可重建链接
+- 数字加入码是邀请 token 本身：有效期和次数仍由邀请的 `ttl_seconds`/`max_uses` 控制
+- 公开解析接口 `GET /api/join-codes/{10 位数字}` 无需认证，返回与链接等价的 join profile；若部署在 Cloudflare 后面，需配置 `real_ip_header CF-Connecting-IP` 与 `set_real_ip_from` 才能按真实来源 IP 限速（参考 `/api/join-codes/` 的 Nginx `limit_req`）
 
 ## 6. 当前测试与未验证
 

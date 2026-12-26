@@ -185,3 +185,13 @@ sh scripts/build-android.sh 2>&1 | tee /tmp/ltmesh-android-build.log
 Android 14（API 34，x86_64）只读模拟器全新安装，使用宿主环回临时 control/relay 和测试网络：验证空邀请拒绝、系统剪贴板粘贴、确认导入、通知与 VPN 授权、动态租约及 `tun0`（`10.201.0.10/32`，MTU 1200）、日志刷新且无本次邀请或链接、切深色后 TUN 保持、断开取消/确认、TUN 移除、设置保存、运行中 VIEW 深链触发覆盖确认并取消、原配置重连、清除取消/确认及身份文件保留。结束时没有残留 VPN service，事件缓冲中未见本应用 ANR 或 crash。
 
 **本轮边界**：单客户端，只验证了对端、服务、LAN 的空状态；未复测跨端流量、真实中继/直连路径、非空服务和 LAN 路由、冷启动深链、通知 Stop、权限撤销、设备切网、Android 15 或 OEM 真机。
+
+## 10. P7：多网络与数字加入码（0.4.6）
+
+- 源码 `NetworkProfiles.java` 负责保存多个网络 profile（`networks.json`）；`MainActivity` 首页「网络」卡片提供 Spinner 切换 + 数字码添加。
+- 同一时间只有一个 VPN：切换当前网络即替换配置并重启/切换核心，不并行连两个网络。
+- 数字加入码：输入 10 位数字码，经公开接口 `GET https://control.lt12138.top/api/join-codes/{码}` 解析为 join profile 再走原有加入流程；旧的 `ltmesh://join?profile=…` 长链接仍可用。
+- 新身份/新网络需要对应网络的新数字码；换 profile 不改变本机身份。
+- 版本：`versionName 0.4.6` / `versionCode 6`。
+- 构建：`scripts/build-android.sh`（需要 Go、JDK 17、Android SDK 35、build-tools 35.0.0、NDK 27、Gradle 8.9、`gomobile`/`gobind`）。0.4.6 debug APK 已构建：`dist/android/ltmesh-0.4.6-android-debug.apk`（SHA-256 `c9c0797dbf9a6c195e1a66453dd1d65f39c35068bb6bba90a00d490c78d84715`），`aapt2 dump badging` 校验 package `com.ltmesh.android`、versionName `0.4.6`、versionCode `6`、label `LTMesh`，含 `arm64-v8a`/`armeabi-v7a` `libgojni.so`，debug 签名（不用于生产分发）。
+- 未完成：真机多网络/数字码/切换验收；模拟器验收未重跑。
