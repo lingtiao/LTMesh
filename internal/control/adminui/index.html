@@ -39,6 +39,7 @@
           <label>网络 ID<input id="new-network-id" maxlength="64" required pattern="[a-zA-Z0-9_-]+" placeholder="例如 office"></label>
           <label>名称<input id="new-network-name" maxlength="64" required placeholder="例如 办公室"></label>
           <label>CIDR<input id="new-network-cidr" required value="10.243.0.0/24" placeholder="10.243.0.0/24"></label>
+          <button type="button" id="generate-pool" class="secondary">生成地址池</button>
           <label>地址池开始<input id="new-network-pool-start" required value="10.243.0.10"></label>
           <label>地址池结束<input id="new-network-pool-end" required value="10.243.0.200"></label>
           <button type="submit">添加网络</button>

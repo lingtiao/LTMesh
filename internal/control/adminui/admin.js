@@ -222,6 +222,31 @@ function renderDetail(detail) {
     [r.name, r.cidr, r.masquerade ? "开启" : "关闭", key(r.owner_public_key), allowed(r)]), "暂无已发布 LAN 路由。");
 }
 
+function generateAddressPool() {
+  const value = $("new-network-cidr").value.trim();
+  const match = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+  if (!match) { notify("CIDR 格式无效，例如 10.243.0.0/24"); return; }
+  const parts = match.slice(1, 5).map(Number);
+  const prefix = Number(match[5]);
+  if (parts.some(part => part > 255) || prefix < 8 || prefix > 30) {
+    notify("CIDR 必须是 IPv4 /8 到 /30");
+    return;
+  }
+  const base = ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  const network = (base & mask) >>> 0;
+  const broadcast = (network | (~mask)) >>> 0;
+  const usable = broadcast - network - 1;
+  if (usable < 1) { notify("CIDR 没有可分配的地址"); return; }
+  const startOffset = usable >= 200 ? 10 : 1;
+  const endOffset = usable >= 200 ? 200 : usable;
+  const ip = number => [number >>> 24, (number >>> 16) & 255, (number >>> 8) & 255, number & 255].join(".");
+  $("new-network-pool-start").value = ip(network + startOffset);
+  $("new-network-pool-end").value = ip(network + endOffset);
+  notify("地址池已生成");
+}
+$("generate-pool").onclick = generateAddressPool;
+
 $("create-network-form").onsubmit = event => {
   event.preventDefault();
   run(async () => {
