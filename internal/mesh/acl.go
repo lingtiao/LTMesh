@@ -75,11 +75,12 @@ type aclLANRoute struct {
 // the bounded state table only carries return traffic for locally initiated
 // connections and established authorized TCP service connections.
 type packetACL struct {
-	local         [4]byte
-	peerIPs       map[[4]byte]struct{}
-	peerLANRoutes map[string][]*net.IPNet
-	ownLANRoutes  []aclLANRoute
-	services      map[aclServiceKey]map[string]struct{}
+	local            [4]byte
+	peerIPs          map[[4]byte]struct{}
+	peerLANRoutes    map[string][]*net.IPNet
+	ownLANRoutes     []aclLANRoute
+	services         map[aclServiceKey]map[string]struct{}
+	allowAllServices bool
 
 	mu              sync.Mutex
 	states          map[aclStateKey]*aclState
@@ -196,6 +197,9 @@ func (a *packetACL) stateCount() int {
 }
 
 func (a *packetACL) serviceAllowedLocked(protocol uint8, port uint16, peerKey string) (bool, string) {
+	if a.allowAllServices {
+		return true, ""
+	}
 	allowed, ok := a.services[aclServiceKey{protocol: protocol, port: port}]
 	if !ok {
 		return false, "unpublished_port"

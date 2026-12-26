@@ -107,6 +107,9 @@ systemctl restart ltmesh
 
 ## 5. Windows 节点
 
+安装后从开始菜单启动 **LTMesh** 原生 GUI；它直接调用本机管理 API，不使用浏览器网页。本机管理 API 仍在 `http://127.0.0.1:7781/`（供兼容/调试），但 Windows 日常操作使用原生 GUI。
+
+
 管理员 PowerShell 运行发布包中的 `install.ps1`。安装后会创建开机任务和 Start Menu 管理入口。
 
 管理界面：

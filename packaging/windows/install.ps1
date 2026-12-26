@@ -62,8 +62,18 @@ if (-not $NoStartupTask) {
 try {
     $programs = [Environment]::GetFolderPath('Programs')
     if ($programs) {
-        $urlFile = Join-Path $programs 'ltmesh Management.url'
-        Set-Content -Path $urlFile -Value "[InternetShortcut]`r`nURL=http://127.0.0.1:7781/`r`n" -Encoding ascii
+        $oldUrl = Join-Path $programs 'ltmesh Management.url'
+        Remove-Item -Force -ErrorAction SilentlyContinue $oldUrl
+        $gui = Join-Path $InstallDir 'LTMeshGui.exe'
+        if (Test-Path $gui) {
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut((Join-Path $programs 'LTMesh.lnk'))
+            $shortcut.TargetPath = $gui
+            $shortcut.WorkingDirectory = $InstallDir
+            $shortcut.IconLocation = $gui + ',0'
+            $shortcut.Description = 'LTMesh P2P overlay client'
+            $shortcut.Save()
+        }
     }
 } catch { Write-Host "could not create Start Menu shortcut: $($_.Exception.Message)" }
 

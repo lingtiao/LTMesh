@@ -155,6 +155,10 @@ type Config struct {
 	// AllowEmptyPeers is only set internally for a validated control-mode
 	// result whose network currently has no other members.
 	AllowEmptyPeers bool `json:"-"`
+
+	// AllowAllServices opens inbound TCP/UDP ports to every authorized peer in
+	// the network. The default false preserves the explicit service ACL.
+	AllowAllServices bool `json:"allow_all_services,omitempty"`
 }
 
 // RendezvousEnabled reports whether a rendezvous server is configured.
