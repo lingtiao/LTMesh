@@ -111,6 +111,23 @@ List<Instance> loadInstances() {
   return result;
 }
 
+/// 选出一个未被任何现有实例使用的 TUN 名称（ltmesh0、ltmesh1、...）。
+String nextTunName(List<Instance> all) {
+  final used = <String>{};
+  for (final instance in all) {
+    try {
+      final raw = File(instance.configPath).readAsStringSync();
+      final parsed = jsonDecode(raw);
+      if (parsed is Map && parsed['tun'] != null) used.add(parsed['tun'].toString());
+    } catch (_) {}
+  }
+  for (var i = 0; i < 64; i++) {
+    final name = 'ltmesh$i';
+    if (!used.contains(name)) return name;
+  }
+  return 'ltmesh${DateTime.now().millisecondsSinceEpoch % 1000}';
+}
+
 class ApiClient {
   ApiClient(this.instance);
   final Instance instance;
@@ -151,7 +168,9 @@ class ApiClient {
     var base = server.trim();
     if (base.isEmpty) base = 'https://control.lt12138.top';
     if (!base.startsWith('http://') && !base.startsWith('https://')) base = 'https://$base';
-    while (base.endsWith('/')) base = base.substring(0, base.length - 1);
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
     final client = HttpClient();
     try {
       final request = await client.getUrl(Uri.parse('$base/api/join-codes/$code'));
@@ -272,7 +291,7 @@ class _ShellPageState extends State<ShellPage> {
       }
       final config = <String, dynamic>{
         'name': 'windows-$network',
-        'tun': 'ltmesh${instances.length}',
+        'tun': nextTunName(instances),
         'mtu': 1200,
         'udp_listen': '0.0.0.0:0',
         'control': control,
@@ -319,6 +338,76 @@ class _ShellPageState extends State<ShellPage> {
       }
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  void selectInstance(Instance instance) {
+    if (selected?.name == instance.name) return;
+    setState(() {
+      selected = instance;
+      status = null;
+      logs = [];
+      error = null;
+    });
+    refresh();
+    if (page == 'logs') refreshLogs();
+  }
+
+  Future<void> removeNetwork(Instance instance) async {
+    if (instance.name == '主网络') return;
+    if (busy) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        title: Text('删除网络 ${instance.name}？', style: const TextStyle(color: textColor)),
+        content: const Text('将停止并删除该实例的计划任务、配置、身份和状态。此操作不可撤销。', style: TextStyle(color: mutedColor, fontSize: 12)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final script = '${programFiles()}\\ltmesh\\ltmesh-networks.ps1';
+      if (!File(script).existsSync()) throw Exception('找不到 ltmesh-networks.ps1');
+      final process = await Process.run('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, 'remove', instance.name,
+      ], runInShell: false);
+      if (process.exitCode != 0) {
+        throw Exception('删除网络失败：\n${process.stdout}\n${process.stderr}');
+      }
+      if (!mounted) return;
+      final next = loadInstances();
+      setState(() {
+        instances = next;
+        selected = next.isNotEmpty ? next.first : null;
+        status = null;
+        logs = [];
+      });
+      await refresh();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除网络 ${instance.name}')));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void reloadInstances() {
+    final next = loadInstances();
+    setState(() {
+      instances = next;
+      if (selected == null || !next.any((e) => e.name == selected!.name)) {
+        selected = next.isNotEmpty ? next.first : null;
+      }
+    });
+    refresh();
   }
 
   @override
@@ -428,8 +517,8 @@ class _ShellPageState extends State<ShellPage> {
                 style: const TextStyle(color: textColor, fontSize: 12),
                 items: instances.map((e) => DropdownMenuItem(value: e.name, child: Text('${e.name}  ·  :${e.port}'))).toList(),
                 onChanged: (name) {
-                  setState(() => selected = instances.firstWhere((e) => e.name == name));
-                  refresh();
+                  final target = instances.firstWhere((e) => e.name == name);
+                  selectInstance(target);
                 },
               ),
             ),
@@ -437,7 +526,7 @@ class _ShellPageState extends State<ShellPage> {
         const Spacer(),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(color: (running ? green : mutedColor).withOpacity(0.12), borderRadius: BorderRadius.circular(20)),
+          decoration: BoxDecoration(color: (running ? green : mutedColor).withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
           child: Row(children: [
             Icon(Icons.circle, size: 8, color: running ? green : mutedColor),
             const SizedBox(width: 7),
@@ -474,7 +563,7 @@ class _ShellPageState extends State<ShellPage> {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: red.withOpacity(0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: red.withOpacity(0.35))),
+      decoration: BoxDecoration(color: red.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: red.withValues(alpha: 0.35))),
       child: Row(children: [
         const Icon(Icons.error_outline, color: red, size: 20),
         const SizedBox(width: 10),
@@ -515,7 +604,7 @@ class _ShellPageState extends State<ShellPage> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Container(width: 46, height: 46, decoration: BoxDecoration(color: green.withOpacity(0.12), borderRadius: BorderRadius.circular(14)), child: Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? green : mutedColor, size: 26)),
+          Container(width: 46, height: 46, decoration: BoxDecoration(color: green.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14)), child: Icon(running ? Icons.shield : Icons.shield_outlined, color: running ? green : mutedColor, size: 26)),
           const SizedBox(width: 14),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(running ? '组网已启动' : '组网未启动', style: const TextStyle(color: textColor, fontSize: 20, fontWeight: FontWeight.w800)),
@@ -538,7 +627,7 @@ class _ShellPageState extends State<ShellPage> {
         Row(children: [
           FilledButton.icon(onPressed: busy || running ? null : () => coreAction('start'), icon: const Icon(Icons.power_settings_new, size: 18), label: const Text('连接'), style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.black, padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14))),
           const SizedBox(width: 10),
-          OutlinedButton.icon(onPressed: busy || !running ? null : () => coreAction('stop'), icon: const Icon(Icons.link_off, size: 18), label: const Text('断开'), style: OutlinedButton.styleFrom(foregroundColor: red, side: BorderSide(color: red.withOpacity(0.5)), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14))),
+          OutlinedButton.icon(onPressed: busy || !running ? null : () => coreAction('stop'), icon: const Icon(Icons.link_off, size: 18), label: const Text('断开'), style: OutlinedButton.styleFrom(foregroundColor: red, side: BorderSide(color: red.withValues(alpha: 0.5)), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14))),
           const SizedBox(width: 10),
           OutlinedButton.icon(onPressed: busy || !running ? null : () => coreAction('restart'), icon: const Icon(Icons.restart_alt, size: 18), label: const Text('重启'), style: OutlinedButton.styleFrom(foregroundColor: textColor, side: const BorderSide(color: borderColor), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14))),
         ]),
@@ -591,20 +680,49 @@ class _ShellPageState extends State<ShellPage> {
           SizedBox(height: 6),
           Text('同一台 Windows 可同时运行多个独立网络；每个实例使用不同 TUN、身份和管理端口。', style: TextStyle(color: mutedColor, fontSize: 12)),
         ])),
+        IconButton(onPressed: busy ? null : reloadInstances, icon: const Icon(Icons.refresh, color: mutedColor), tooltip: '刷新实例列表'),
+        const SizedBox(width: 4),
         FilledButton.icon(onPressed: busy ? null : addNetwork, icon: const Icon(Icons.add, size: 18), label: const Text('添加网络'), style: FilledButton.styleFrom(backgroundColor: accent, foregroundColor: Colors.white)),
       ])),
       const SizedBox(height: 18),
       for (final instance in instances)
-        _card(padding: const EdgeInsets.all(18), child: Row(children: [
-          Container(width: 40, height: 40, decoration: BoxDecoration(color: accent.withOpacity(0.12), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.hub, color: accent, size: 21)),
-          const SizedBox(width: 14),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(instance.name, style: const TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text('127.0.0.1:${instance.port}  ·  ${instance.configPath}', style: const TextStyle(color: mutedColor, fontSize: 11), overflow: TextOverflow.ellipsis),
-          ])),
-          if (selected?.name == instance.name) const Icon(Icons.check_circle, color: green, size: 20),
-        ])),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 18),
+          child: Material(
+            color: surface,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => selectInstance(instance),
+              child: Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: selected?.name == instance.name ? accent : borderColor),
+                ),
+                child: Row(children: [
+                  Container(width: 40, height: 40, decoration: BoxDecoration(color: accent.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.hub, color: accent, size: 21)),
+                  const SizedBox(width: 14),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(instance.name, style: const TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    Text('127.0.0.1:${instance.port}  ·  ${instance.configPath}', style: const TextStyle(color: mutedColor, fontSize: 11), overflow: TextOverflow.ellipsis),
+                  ])),
+                  if (selected?.name == instance.name) const Padding(
+                    padding: EdgeInsets.only(right: 8),
+                    child: Icon(Icons.check_circle, color: green, size: 20),
+                  ),
+                  if (instance.name != '主网络')
+                    IconButton(
+                      tooltip: '删除网络',
+                      onPressed: busy ? null : () => removeNetwork(instance),
+                      icon: Icon(Icons.delete_outline, color: red.withValues(alpha: 0.85), size: 20),
+                    ),
+                ]),
+              ),
+            ),
+          ),
+        ),
     ]);
   }
 

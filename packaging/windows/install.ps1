@@ -64,12 +64,23 @@ try {
     if ($programs) {
         $oldUrl = Join-Path $programs 'ltmesh Management.url'
         Remove-Item -Force -ErrorAction SilentlyContinue $oldUrl
-        $gui = Join-Path $InstallDir 'LTMeshGui.exe'
-        if (Test-Path $gui) {
+        # Prefer the Flutter desktop GUI when installed; fall back to the legacy C# GUI.
+        $flutterGui = Join-Path $InstallDir 'gui\ltmesh_gui.exe'
+        $legacyGui = Join-Path $InstallDir 'LTMeshGui.exe'
+        $gui = $null
+        $guiDir = $null
+        if (Test-Path $flutterGui) {
+            $gui = $flutterGui
+            $guiDir = Join-Path $InstallDir 'gui'
+        } elseif (Test-Path $legacyGui) {
+            $gui = $legacyGui
+            $guiDir = $InstallDir
+        }
+        if ($gui) {
             $shell = New-Object -ComObject WScript.Shell
             $shortcut = $shell.CreateShortcut((Join-Path $programs 'LTMesh.lnk'))
             $shortcut.TargetPath = $gui
-            $shortcut.WorkingDirectory = $InstallDir
+            $shortcut.WorkingDirectory = $guiDir
             $shortcut.IconLocation = $gui + ',0'
             $shortcut.Description = 'LTMesh P2P overlay client'
             $shortcut.Save()

@@ -11,6 +11,7 @@
 | [OpenWrt](OPENWRT.md) | 原生 LuCI 页面，状态、核心、对端、服务、路由和日志 | 页面内 One-click join，经本机 helper |
 | [iOS](IOS.md) | VPN 卡片 → Connect / Disconnect；下方分组设置 | One-click join 粘贴或系统深链 |
 | [Android](ANDROID.md) | 底部切换状态、加入、设置、日志 | 加入网络 → 长按粘贴 → 导入并连接；系统深链走同一流程 |
+| Windows([Flutter GUI](../windows-gui-flutter/README.md)) | 深色侧栏、总览状态卡、网络/服务/日志/设置页；按 UAC 提权后调用本机管理 API | 网络页「添加网络」输入 10 位数字加入码 |
 
 **P6C：客户端仅支持链接/粘贴，没有 App 内扫码。** 不申请相机权限。管理员生成的 QR 与邀请链接等价，关闭后不能从列表取回。切勿上传在线解码服务、截图分享或在问题报告里粘贴。客户端不展示含凭据的二维码。
 

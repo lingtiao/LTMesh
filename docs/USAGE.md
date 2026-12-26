@@ -117,7 +117,12 @@ Windows 系统防火墙仍然生效；跨设备访问某个端口前，需要确
 
 ## 5. Windows 节点
 
-安装后从开始菜单启动 **LTMesh** 原生 GUI；它直接调用本机管理 API，不使用浏览器网页。本机管理 API 仍在 `http://127.0.0.1:7781/`（供兼容/调试），但 Windows 日常操作使用原生 GUI。
+安装后从开始菜单启动 **LTMesh** 原生 GUI（Flutter 桌面端，`C:\Program Files\ltmesh\gui\ltmesh_gui.exe`）；它直接调用本机管理 API，不使用浏览器网页。本机管理 API 仍在 `http://127.0.0.1:7781/`（供兼容/调试），但 Windows 日常操作使用原生 GUI。
+
+- GUI 的清单申请管理员权限（UAC 确认）：管理 token 与状态目录只允许 Administrators，GUI 需要提权才能读取 token。
+- 网络页可切换/刷新实例、用 10 位数字加入码添加网络（自动选一个未使用的 `ltmeshN` TUN 名并调用 `ltmesh-networks.ps1 add ... -StartNow`）、删除非主网络实例（调用 `ltmesh-networks.ps1 remove`，需确认）。
+- 重新构建/安装：`powershell -ExecutionPolicy Bypass -File scripts\build-windows-flutter.ps1 -Install`（复制到 `C:\Program Files\ltmesh\gui` 并更新开始菜单快捷方式；会先停止正在运行的 GUI）。
+- 旧的 C# GUI（`LTMeshGui.exe`）保留为备用，开始菜单 **LTMesh** 指向 Flutter 版本。
 
 
 管理员 PowerShell 运行发布包中的 `install.ps1`。安装后会创建开机任务和 Start Menu 管理入口。
