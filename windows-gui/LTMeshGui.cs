@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -22,6 +24,69 @@ namespace LTMeshGui
         public static readonly Color Green = Color.FromArgb(34, 197, 94);
         public static readonly Color Red = Color.FromArgb(239, 68, 68);
         public static readonly Color Border = Color.FromArgb(41, 55, 78);
+    }
+
+    sealed class RoundPanel : Panel
+    {
+        public int Radius = 16;
+        public Color Border = Theme.Border;
+        public RoundPanel()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = Rounded(rect, Radius))
+            using (SolidBrush brush = new SolidBrush(BackColor))
+            using (Pen pen = new Pen(Border))
+            {
+                e.Graphics.FillPath(brush, path);
+                e.Graphics.DrawPath(pen, path);
+            }
+        }
+        public static GraphicsPath Rounded(Rectangle rect, int radius)
+        {
+            int d = radius * 2;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    sealed class RoundButton : Button
+    {
+        public int Radius = 9;
+        public Color HoverBack = Theme.CardAlt;
+        private bool hover;
+        public RoundButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Color back = Enabled ? (hover ? HoverBack : BackColor) : Color.FromArgb(45, 55, 72);
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = RoundPanel.Rounded(rect, Radius))
+            using (SolidBrush brush = new SolidBrush(back))
+                e.Graphics.FillPath(brush, path);
+            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            if (TextAlign == ContentAlignment.MiddleLeft) flags |= TextFormatFlags.Left;
+            else flags |= TextFormatFlags.HorizontalCenter;
+            Rectangle textRect = new Rectangle(Padding.Left + 8, 0, Width - Padding.Left - 8, Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, textRect, Enabled ? ForeColor : Theme.Muted, flags);
+        }
     }
 
     sealed class Instance
@@ -104,6 +169,79 @@ namespace LTMeshGui
         }
     }
 
+    sealed class AddNetworkDialog : Form
+    {
+        public string NetworkName = "";
+        public string Server = "";
+        public Dictionary<string, object> Profile;
+        private TextBox nameBox, codeBox, serverBox;
+        private Label errorLabel;
+        public AddNetworkDialog()
+        {
+            Text = "添加网络";
+            Width = 460; Height = 360;
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            BackColor = Theme.Background; ForeColor = Theme.Text;
+            Font = new Font("Segoe UI", 10f);
+            Label title = new Label { Text = "数字码添加网络", Font = new Font("Segoe UI", 16f, FontStyle.Bold), ForeColor = Theme.Text, AutoSize = true, Location = new Point(24, 20) };
+            Controls.Add(title);
+            Controls.Add(new Label { Text = "网络名称", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(24, 78) });
+            nameBox = new TextBox { Location = new Point(24, 102), Width = 390, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
+            nameBox.Text = "net2"; Controls.Add(nameBox);
+            Controls.Add(new Label { Text = "10 位数字加入码", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(24, 138) });
+            codeBox = new TextBox { Location = new Point(24, 162), Width = 390, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
+            Controls.Add(codeBox);
+            Controls.Add(new Label { Text = "控制面服务器", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(24, 198) });
+            serverBox = new TextBox { Location = new Point(24, 222), Width = 390, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
+            serverBox.Text = "https://control.lt12138.top"; Controls.Add(serverBox);
+            errorLabel = new Label { Text = "", ForeColor = Theme.Red, AutoSize = true, Location = new Point(24, 258) };
+            Controls.Add(errorLabel);
+            RoundButton add = new RoundButton { Text = "添加并连接", Location = new Point(24, 286), Width = 160, Height = 38, BackColor = Theme.Accent, ForeColor = Color.White, Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
+            add.Click += delegate { Fetch(); };
+            Controls.Add(add);
+            RoundButton cancel = new RoundButton { Text = "取消", Location = new Point(200, 286), Width = 110, Height = 38, BackColor = Theme.CardAlt, ForeColor = Theme.Text };
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(cancel);
+        }
+        private void Fetch()
+        {
+            string name = nameBox.Text.Trim();
+            string code = codeBox.Text.Trim();
+            string server = serverBox.Text.Trim();
+            errorLabel.Text = "";
+            if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[A-Za-z0-9_-]+$")) { errorLabel.Text = "网络名称只能包含字母、数字、下划线和短横线"; return; }
+            if (!System.Text.RegularExpressions.Regex.IsMatch(code, "^\\d{10}$")) { errorLabel.Text = "请输入 10 位数字加入码"; return; }
+            if (server == "") server = "https://control.lt12138.top";
+            if (!server.StartsWith("http://") && !server.StartsWith("https://")) server = "https://" + server;
+            while (server.EndsWith("/")) server = server.Substring(0, server.Length - 1);
+            try
+            {
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(server + "/api/join-codes/" + code);
+                request.Method = "GET";
+                request.Timeout = 12000;
+                request.Accept = "application/json";
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    string text = reader.ReadToEnd();
+                    JavaScriptSerializer serializer = new JavaScriptSerializer();
+                    Profile = serializer.DeserializeObject(text) as Dictionary<string, object>;
+                    if (Profile == null) throw new Exception("JSON profile missing");
+                }
+                NetworkName = name;
+                Server = server;
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            catch (Exception error)
+            {
+                errorLabel.Text = "数字码查询失败：" + error.Message;
+            }
+        }
+    }
+
     sealed class MainForm : Form
     {
         private readonly List<Instance> instances = new List<Instance>();
@@ -121,7 +259,7 @@ namespace LTMeshGui
         public MainForm()
         {
             Text = "LTMesh";
-            Width = 1120; Height = 760; MinimumSize = new Size(980, 660);
+            Width = 1200; Height = 780; MinimumSize = new Size(1040, 680);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Background;
             ForeColor = Theme.Text;
@@ -164,31 +302,31 @@ namespace LTMeshGui
 
         private void BuildUi()
         {
-            Panel sidebar = new Panel { Dock = DockStyle.Left, Width = 220, BackColor = Theme.Sidebar };
+            Panel sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Sidebar };
             Label brand = new Label { Text = "LTMesh", Font = new Font("Segoe UI", 22f, FontStyle.Bold), ForeColor = Theme.Text, AutoSize = true, Location = new Point(28, 28) };
             Label sub = new Label { Text = "P2P 组网客户端", Font = new Font("Segoe UI", 9f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(30, 72) };
             sidebar.Controls.Add(brand); sidebar.Controls.Add(sub);
-            AddNav(sidebar, "overview", "总览", 120);
-            AddNav(sidebar, "networks", "网络", 174);
-            AddNav(sidebar, "services", "服务", 228);
-            AddNav(sidebar, "logs", "日志", 282);
-            AddNav(sidebar, "settings", "设置", 336);
-            Label footer = new Label { Text = "本地管理 API · 127.0.0.1", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(28, 690) };
+            AddNav(sidebar, "overview", "◉  总览", 120);
+            AddNav(sidebar, "networks", "▣  网络", 174);
+            AddNav(sidebar, "services", "✦  服务", 228);
+            AddNav(sidebar, "logs", "▤  日志", 282);
+            AddNav(sidebar, "settings", "⚙  设置", 336);
+            Label footer = new Label { Text = "本地管理 API · 127.0.0.1", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(28, 720) };
             sidebar.Controls.Add(footer);
             Controls.Add(sidebar);
 
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 70, BackColor = Theme.Background, Padding = new Padding(18, 14, 18, 8) };
+            Panel header = new Panel { Dock = DockStyle.Top, Height = 80, BackColor = Theme.Background, Padding = new Padding(18, 14, 18, 8) };
             instanceCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, BackColor = Theme.Card, ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat };
             foreach (Instance item in instances) instanceCombo.Items.Add(item);
             instanceCombo.SelectedIndex = 0;
             instanceCombo.SelectedIndexChanged += delegate { RefreshStatus(); };
             badge = new Label { Text = "● 未连接", ForeColor = Theme.Muted, AutoSize = true, Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
             refreshButton = MakeButton("刷新", Theme.CardAlt, Theme.Text, 80);
-            refreshButton.Location = new Point(790, 18);
+            refreshButton.Location = new Point(900, 22);
             refreshButton.Click += delegate { RefreshStatus(); };
             header.Controls.Add(instanceCombo); header.Controls.Add(badge); header.Controls.Add(refreshButton);
-            instanceCombo.Location = new Point(18, 18);
-            badge.Location = new Point(280, 22);
+            instanceCombo.Location = new Point(250, 22);
+            badge.Location = new Point(520, 28);
             Controls.Add(header);
 
             content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(24, 18, 24, 24) };
@@ -196,7 +334,7 @@ namespace LTMeshGui
             content.BringToFront();
 
             Panel overview = NewPage("overview");
-            Panel card = NewCard(20, 20, 820, 300);
+            RoundPanel card = NewCard(20, 62, 880, 340);
             overview.Controls.Add(card);
             Label title = LabelAt("总览", 24, 18, 18f, FontStyle.Bold);
             overview.Controls.Add(title);
@@ -218,19 +356,24 @@ namespace LTMeshGui
             overviewServicesLabel.MaximumSize = new Size(620, 0);
             card.Controls.Add(overviewServicesLabel);
             startButton = MakeButton("连接", Theme.Green, Color.Black, 110);
-            startButton.Location = new Point(150, 240); startButton.Click += delegate { CoreAction("start"); };
+            startButton.Location = new Point(150, 282); startButton.Click += delegate { CoreAction("start"); };
             stopButton = MakeButton("断开", Theme.Red, Color.White, 110);
-            stopButton.Location = new Point(272, 240); stopButton.Click += delegate { CoreAction("stop"); };
+            stopButton.Location = new Point(272, 282); stopButton.Click += delegate { CoreAction("stop"); };
             restartButton = MakeButton("重启", Theme.CardAlt, Theme.Text, 110);
-            restartButton.Location = new Point(394, 240); restartButton.Click += delegate { CoreAction("restart"); };
+            restartButton.Location = new Point(394, 282); restartButton.Click += delegate { CoreAction("restart"); };
             card.Controls.Add(startButton); card.Controls.Add(stopButton); card.Controls.Add(restartButton);
 
             Panel networks = NewPage("networks");
             networks.Controls.Add(LabelAt("网络实例", 24, 18, 18f, FontStyle.Bold));
             Label netNote = LabelAt("同一台 Windows 可运行多个独立网络实例；每个实例使用不同 TUN、身份和管理端口。", 24, 58, 9.5f, FontStyle.Regular, Theme.Muted);
-            networkInfoLabel = LabelAt("", 24, 92);
+            networks.Controls.Add(netNote);
+            RoundButton addButton = (RoundButton)MakeButton("＋ 添加网络", Theme.Accent, Color.White, 160);
+            addButton.Location = new Point(24, 90);
+            addButton.Click += delegate { AddNetwork(); };
+            networks.Controls.Add(addButton);
+            networkInfoLabel = LabelAt("", 24, 146);
             networkInfoLabel.MaximumSize = new Size(820, 0);
-            networks.Controls.Add(netNote); networks.Controls.Add(networkInfoLabel);
+            networks.Controls.Add(networkInfoLabel);
 
             Panel services = NewPage("services");
             services.Controls.Add(LabelAt("服务", 24, 18, 18f, FontStyle.Bold));
@@ -265,10 +408,9 @@ namespace LTMeshGui
             return panel;
         }
 
-        private Panel NewCard(int x, int y, int w, int h)
+        private RoundPanel NewCard(int x, int y, int w, int h)
         {
-            Panel card = new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = Theme.Card, Padding = new Padding(20) };
-            return card;
+            return new RoundPanel { Location = new Point(x, y), Size = new Size(w, h), BackColor = Theme.Card, Padding = new Padding(20), Border = Theme.Border };
         }
 
         private Label LabelAt(string text, int x, int y, float size = 10f, FontStyle style = FontStyle.Regular, Color? color = null)
@@ -279,15 +421,13 @@ namespace LTMeshGui
 
         private Button MakeButton(string text, Color back, Color fore, int width)
         {
-            Button button = new Button { Text = text, Width = width, Height = 34, BackColor = back, ForeColor = fore, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Cursor = Cursors.Hand };
-            button.FlatAppearance.BorderSize = 0;
+            RoundButton button = new RoundButton { Text = text, Width = width, Height = 38, BackColor = back, ForeColor = fore, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), HoverBack = ControlPaint.Light(back, 0.15f) };
             return button;
         }
 
         private void AddNav(Panel sidebar, string key, string text, int y)
         {
-            Button button = new Button { Text = text, Location = new Point(16, y), Width = 188, Height = 42, BackColor = Theme.Sidebar, ForeColor = Theme.Muted, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(18, 0, 0, 0), Font = new Font("Segoe UI", 11f) };
-            button.FlatAppearance.BorderSize = 0;
+            RoundButton button = new RoundButton { Text = text, Location = new Point(14, y), Width = 202, Height = 44, BackColor = Theme.Sidebar, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(18, 0, 0, 0), Font = new Font("Segoe UI", 10.5f), Radius = 10, HoverBack = Theme.Card };
             button.Click += delegate { ShowPage(key); };
             sidebar.Controls.Add(button);
             nav[key] = button;
@@ -311,6 +451,88 @@ namespace LTMeshGui
         private Instance SelectedInstance()
         {
             return instanceCombo.SelectedItem as Instance ?? (instances.Count > 0 ? instances[0] : null);
+        }
+
+        private void ReloadInstanceCombo(string selectName)
+        {
+            LoadInstances();
+            instanceCombo.Items.Clear();
+            foreach (Instance item in instances) instanceCombo.Items.Add(item);
+            int selected = 0;
+            for (int i = 0; i < instances.Count; i++)
+            {
+                if (instances[i].Name == selectName) { selected = i; break; }
+            }
+            instanceCombo.SelectedIndex = selected;
+        }
+
+        private void AddNetwork()
+        {
+            using (AddNetworkDialog dialog = new AddNetworkDialog())
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                Dictionary<string, object> profile = dialog.Profile;
+                string name = dialog.NetworkName;
+                string control = Str(profile, "control");
+                string controlKey = Str(profile, "control_key");
+                string network = Str(profile, "network");
+                string invite = Str(profile, "invite");
+                if (control == "" || controlKey == "" || network == "" || invite == "")
+                {
+                    ShowError("数字码返回的加入信息不完整");
+                    return;
+                }
+                string tun = "ltmesh" + instances.Count;
+                JavaScriptSerializer serializer = new JavaScriptSerializer();
+                Dictionary<string, object> config = new Dictionary<string, object>();
+                config["name"] = "windows-" + network;
+                config["tun"] = tun;
+                config["mtu"] = 1200;
+                config["udp_listen"] = "0.0.0.0:0";
+                config["control"] = control;
+                config["control_key"] = controlKey;
+                config["network"] = network;
+                config["invite"] = invite;
+                config["allow_all_services"] = true;
+                string relay = Str(profile, "relay");
+                string relayKey = Str(profile, "relay_key");
+                string rendezvous = Str(profile, "rendezvous");
+                string serverKey = Str(profile, "server_key");
+                if (relay != "") { config["relay"] = relay; config["relay_key"] = relayKey; }
+                if (rendezvous != "") { config["rendezvous"] = rendezvous; config["server_key"] = serverKey; }
+                string temp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ltmesh", "new-network-" + Guid.NewGuid().ToString("N") + ".json");
+                string programData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ltmesh");
+                string script = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ltmesh", "ltmesh-networks.ps1");
+                string wintun = Path.Combine(programData, "wintun.dll");
+                try
+                {
+                    Directory.CreateDirectory(programData);
+                    File.WriteAllText(temp, serializer.Serialize(config), new UTF8Encoding(false));
+                    if (!File.Exists(script)) throw new Exception("找不到 ltmesh-networks.ps1");
+                    ProcessStartInfo info = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" add \"" + name + "\" \"" + temp + "\" -WintunDll \"" + wintun + "\" -StartNow");
+                    info.UseShellExecute = false;
+                    info.CreateNoWindow = true;
+                    info.RedirectStandardOutput = true;
+                    info.RedirectStandardError = true;
+                    using (Process process = Process.Start(info))
+                    {
+                        string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+                        process.WaitForExit(90000);
+                        if (process.ExitCode != 0) throw new Exception("添加网络失败：\r\n" + output);
+                    }
+                    ReloadInstanceCombo(name);
+                    ShowPage("networks");
+                    RefreshStatus();
+                }
+                catch (Exception error)
+                {
+                    ShowError(error.Message);
+                }
+                finally
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
         }
 
         private void RefreshInstanceInfo()
