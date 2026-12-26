@@ -236,7 +236,7 @@ namespace LTMeshGui
 
             Panel services = NewPage("services");
             services.Controls.Add(LabelAt("服务", 24, 18, 18f, FontStyle.Bold));
-            Label serviceNote = LabelAt("默认按服务白名单放行；节点配置 allow_all_services=true 时，组网内的授权 peer 可访问本机所有 TCP/UDP 端口。", 24, 58, 9.5f, FontStyle.Regular, Theme.Muted);
+            Label serviceNote = LabelAt("默认组网内授权 peer 可访问本机所有 TCP/UDP 端口；设置 allow_all_services=false 可恢复服务白名单。", 24, 58, 9.5f, FontStyle.Regular, Theme.Muted);
             serviceNote.MaximumSize = new Size(820, 0);
             servicesLabel = LabelAt("", 24, 110);
             servicesLabel.MaximumSize = new Size(820, 0);
