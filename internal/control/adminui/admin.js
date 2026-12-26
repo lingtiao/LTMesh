@@ -238,12 +238,30 @@ function generateAddressPool() {
   const broadcast = (network | (~mask)) >>> 0;
   const usable = broadcast - network - 1;
   if (usable < 1) { notify("CIDR 没有可分配的地址"); return; }
-  const startOffset = usable >= 200 ? 10 : 1;
-  const endOffset = usable >= 200 ? 200 : usable;
   const ip = number => [number >>> 24, (number >>> 16) & 255, (number >>> 8) & 255, number & 255].join(".");
+  // Keep the same reasonable pool size (191 addresses) but randomly move it
+  // inside the CIDR, so repeated clicks produce different address ranges.
+  const poolSize = Math.min(usable, 191);
+  const previousStart = $("new-network-pool-start").value.trim();
+  const previousEnd = $("new-network-pool-end").value.trim();
+  let startOffset = 1;
+  let endOffset = poolSize;
+  if (usable > poolSize) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const candidateStart = 1 + Math.floor(Math.random() * (usable - poolSize + 1));
+      const candidateEnd = candidateStart + poolSize - 1;
+      const candidateStartIP = ip(network + candidateStart);
+      const candidateEndIP = ip(network + candidateEnd);
+      if (candidateStartIP !== previousStart || candidateEndIP !== previousEnd) {
+        startOffset = candidateStart;
+        endOffset = candidateEnd;
+        break;
+      }
+    }
+  }
   $("new-network-pool-start").value = ip(network + startOffset);
   $("new-network-pool-end").value = ip(network + endOffset);
-  notify("地址池已生成");
+  notify(usable > poolSize ? "已生成不同地址池，可再次点击更换" : "该 CIDR 只有一种可用地址范围");
 }
 $("generate-pool").onclick = generateAddressPool;
 
