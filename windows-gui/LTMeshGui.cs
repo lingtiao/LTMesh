@@ -488,7 +488,14 @@ namespace LTMeshGui
             try { Application.Run(new MainForm()); }
             catch (Exception error)
             {
-                MessageBox.Show("LTMesh 无法启动：\r\n" + error.Message, "LTMesh", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                try
+                {
+                    string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ltmesh");
+                    Directory.CreateDirectory(directory);
+                    File.WriteAllText(Path.Combine(directory, "gui-error.log"), error.ToString());
+                }
+                catch { }
+                MessageBox.Show("LTMesh 无法启动：\r\n" + error.Message + "\r\n\r\n" + error.ToString(), "LTMesh", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }
