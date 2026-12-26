@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 import NetworkExtension
 import Combine
 import UIKit
@@ -165,6 +166,10 @@ struct ContentView: View {
     @State private var starting = false
     @State private var requestID = UUID()
     @State private var inviteConfig = ""
+    @State private var profiles: [NetworkProfile] = []
+    @State private var selectedProfileID = ""
+    @State private var joinCode = ""
+    @State private var codeServer = "https://control.lt12138.top"
 
     private var canImport: Bool {
         !starting && (vpn.status == .disconnected || vpn.status == .invalid)
@@ -176,6 +181,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Dashboard(vpn: vpn, snapshot: snapshot, starting: starting,
                               refresh: refreshExtension, connect: connect)
+                    networkCard
                     if !message.isEmpty {
                         Text(message).font(.callout).foregroundColor(.secondary)
                     }
@@ -205,12 +211,55 @@ struct ContentView: View {
             .onChange(of: scenePhase) { phase in
                 if phase == .active { refreshExtension() }
             }
+            .onChange(of: selectedProfileID) { _ in
+                selectProfile()
+            }
             .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in
                 if scenePhase == .active && vpn.status == .connected { refreshExtension() }
             }
         }
         .navigationViewStyle(.stack)
         .tint(.blue)
+    }
+
+    private var networkCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("网络", systemImage: "square.stack.3d.up").font(.headline)
+            if profiles.isEmpty {
+                Text("还没有保存的网络。").font(.footnote).foregroundColor(.secondary)
+            } else {
+                Picker("当前网络", selection: $selectedProfileID) {
+                    ForEach(profiles) { profile in
+                        Text(profile.name).tag(profile.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(vpn.status != .disconnected && vpn.status != .invalid)
+                if vpn.status == .connected {
+                    Text("切换网络前请先断开当前 VPN；同一时间只运行一个网络。")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+            }
+            TextField("服务器地址（数字码查询）", text: $codeServer)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+            TextField("10 位数字加入码", text: $joinCode)
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.numberPad)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+            Button {
+                addNetworkByCode()
+            } label: {
+                Label("添加网络", systemImage: "plus.circle")
+            }
+            .buttonStyle(.bordered)
+            .disabled(vpn.status != .disconnected && vpn.status != .invalid)
+            Text("数字码由控制面管理后台生成；添加后可在此切换网络。")
+                .font(.footnote).foregroundColor(.secondary)
+        }
+        .meshCard()
     }
 
     private var joinCard: some View {
@@ -334,13 +383,27 @@ struct ContentView: View {
             _ = try core.initialize(configPath: storage.path, identityPath: identity.path, name: name)
             publicKey = try core.publicKey()
             let config = try core.loadConfig()
-            if !config.isEmpty {
+            let store = NetworkProfileStorage.load()
+            profiles = store.profiles
+            selectedProfileID = store.selected ?? ""
+            if profiles.isEmpty && !config.isEmpty {
+                upsertProfile(config)
+            } else if let selected = profiles.first(where: { $0.id == selectedProfileID }) {
+                apply(selected.config)
+                try? core.saveConfig(selected.config)
+            } else if let first = profiles.first {
+                selectedProfileID = first.id
+                apply(first.config)
+                try? core.saveConfig(first.config)
+                saveProfiles()
+            } else if !config.isEmpty {
                 apply(config)
             }
             if !pendingInviteConfig.isEmpty {
                 let pending = pendingInviteConfig
                 pendingInviteConfig = ""
                 _ = try core.validateConfig(pending)
+                upsertProfile(pending)
                 apply(pending)
                 message = "邀请已导入，正在连接…"
                 connect()
@@ -358,42 +421,7 @@ struct ContentView: View {
         }
         do {
             let profile = try parseJoinLink(link)
-            guard let control = profile["control"] as? String,
-                  let controlKey = profile["control_key"] as? String,
-                  let network = profile["network"] as? String,
-                  let invite = profile["invite"] as? String,
-                  !control.isEmpty, !controlKey.isEmpty, !network.isEmpty, !invite.isEmpty else {
-                throw CoreError.message("邀请信息不完整")
-            }
-            let relay = profile["relay"] as? String ?? ""
-            let relayKey = profile["relay_key"] as? String ?? ""
-            let rendezvous = profile["rendezvous"] as? String ?? ""
-            let serverKey = profile["server_key"] as? String ?? ""
-            if relay.isEmpty && rendezvous.isEmpty {
-                throw CoreError.message("邀请需要包含 relay 或 rendezvous")
-            }
-            var config: [String: Any] = [
-                "name": (profile["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
-                "control": control,
-                "control_key": controlKey,
-                "network": network,
-                "invite": invite,
-            ]
-            if !rendezvous.isEmpty {
-                config["rendezvous"] = rendezvous
-                config["server_key"] = serverKey
-            }
-            if !relay.isEmpty {
-                config["relay"] = relay
-                config["relay_key"] = relayKey
-                if (profile["force_relay"] as? NSNumber)?.boolValue == true {
-                    config["force_relay"] = true
-                }
-            }
-            let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
-            guard let text = String(data: data, encoding: .utf8) else {
-                throw CoreError.message("无法编码邀请信息")
-            }
+            let text = try configFromProfile(profile)
             inviteLinkInput = ""
             if !prepared {
                 pendingInviteConfig = text
@@ -405,6 +433,7 @@ struct ContentView: View {
                 return
             }
             _ = try core.validateConfig(text)
+            upsertProfile(text)
             apply(text)
             message = "邀请已导入，正在连接…"
             connect()
@@ -442,8 +471,12 @@ struct ContentView: View {
             inviteConfig = config
             advanced = ""
         } else if object["control"] as? String == nil || object["peers"] != nil || object["services"] != nil || object["lan_routes"] != nil {
+            inviteConfig = ""
             advanced = config
             return
+        } else {
+            inviteConfig = ""
+            advanced = ""
         }
         name = object["name"] as? String ?? name
         control = object["control"] as? String ?? ""
@@ -499,10 +532,130 @@ struct ContentView: View {
         do {
             let config = try buildConfig()
             try core.saveConfig(config)
+            upsertProfile(config)
             message = "配置已保存"
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func configFromProfile(_ profile: [String: Any]) throws -> String {
+        guard (profile["v"] as? NSNumber)?.intValue == 1,
+              let control = profile["control"] as? String,
+              let controlKey = profile["control_key"] as? String,
+              let network = profile["network"] as? String,
+              let invite = profile["invite"] as? String,
+              !control.isEmpty, !controlKey.isEmpty, !network.isEmpty, !invite.isEmpty else {
+            throw CoreError.message("邀请信息不完整")
+        }
+        let relay = profile["relay"] as? String ?? ""
+        let relayKey = profile["relay_key"] as? String ?? ""
+        let rendezvous = profile["rendezvous"] as? String ?? ""
+        let serverKey = profile["server_key"] as? String ?? ""
+        if relay.isEmpty && rendezvous.isEmpty {
+            throw CoreError.message("邀请需要包含 relay 或 rendezvous")
+        }
+        var object: [String: Any] = [
+            "name": (profile["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
+            "control": control,
+            "control_key": controlKey,
+            "network": network,
+            "invite": invite,
+        ]
+        if !rendezvous.isEmpty {
+            object["rendezvous"] = rendezvous
+            object["server_key"] = serverKey
+        }
+        if !relay.isEmpty {
+            object["relay"] = relay
+            object["relay_key"] = relayKey
+            if (profile["force_relay"] as? NSNumber)?.boolValue == true {
+                object["force_relay"] = true
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CoreError.message("无法编码邀请信息")
+        }
+        return text
+    }
+
+    private func addNetworkByCode() {
+        let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.count == 10, code.allSatisfy({ $0.isNumber }) else {
+            message = "请输入 10 位数字加入码"
+            return
+        }
+        var server = codeServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !server.contains("://") { server = "https://" + server }
+        guard let url = URL(string: server + "/api/join-codes/" + code) else {
+            message = "服务器地址无效"
+            return
+        }
+        message = "正在查询数字码…"
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            DispatchQueue.main.async {
+                if let error {
+                    message = "数字码查询失败：\(error.localizedDescription)"
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let data,
+                      let profile = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    message = "数字码无效或已过期"
+                    return
+                }
+                do {
+                    let text = try configFromProfile(profile)
+                    _ = try core.validateConfig(text)
+                    upsertProfile(text)
+                    apply(text)
+                    try? core.saveConfig(text)
+                    joinCode = ""
+                    message = "网络已添加；请点击连接"
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+        }.resume()
+    }
+
+    private func upsertProfile(_ config: String) {
+        guard let data = config.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        let network = object["network"] as? String ?? "default"
+        let id = profiles.first(where: { $0.network == network })?.id ?? UUID().uuidString
+        let profile = NetworkProfile(id: id, name: network, network: network, config: config)
+        if let index = profiles.firstIndex(where: { $0.id == id }) {
+            profiles[index] = profile
+        } else {
+            profiles.append(profile)
+        }
+        selectedProfileID = id
+        saveProfiles()
+    }
+
+    private func saveProfiles() {
+        var store = NetworkProfileStore()
+        store.profiles = profiles
+        store.selected = selectedProfileID
+        NetworkProfileStorage.save(store)
+    }
+
+    private func selectProfile() {
+        guard !profiles.isEmpty,
+              let profile = profiles.first(where: { $0.id == selectedProfileID }) else {
+            return
+        }
+        guard vpn.status == .disconnected || vpn.status == .invalid else {
+            message = "请先断开当前 VPN 再切换网络"
+            return
+        }
+        apply(profile.config)
+        try? core.saveConfig(profile.config)
+        saveProfiles()
     }
 
     private func clearInviteAfterConnect() {
@@ -515,6 +668,7 @@ struct ContentView: View {
         guard let cleaned = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
               let text = String(data: cleaned, encoding: .utf8) else { return }
         try? core.saveConfig(text)
+        upsertProfile(text)
         inviteConfig = ""
     }
 

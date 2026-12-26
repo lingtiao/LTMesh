@@ -6,7 +6,16 @@ import android.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import java.io.File;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -59,7 +68,11 @@ public class MainActivity extends Activity {
     private final Button[] tabs = new Button[4];
     private Button connect, disconnect, save, clear, join;
     private EditText linkField;
-    private boolean polling, pendingConnect, busy, reading, initialized, hasConfig;
+    private EditText codeField, codeServerField;
+    private Spinner profileSpinner;
+    private ArrayAdapter<String> profileAdapter;
+    private NetworkProfiles.Store profileStore = new NetworkProfiles.Store();
+    private boolean polling, pendingConnect, busy, reading, initialized, hasConfig, loadingProfiles, addingCode;
     private String savedConfig = "";
     private String pendingLink;
     private int current;
@@ -86,6 +99,7 @@ public class MainActivity extends Activity {
                         populate(config.isEmpty() ? new JSONObject() : new JSONObject(config));
                         savedConfig = config;
                         hasConfig = !config.isEmpty();
+                        loadProfiles();
                         initialized = true;
                         updateActions();
                         refreshStatus();
@@ -189,6 +203,34 @@ public class MainActivity extends Activity {
         });
         disconnect = action(overview, "断开连接", false, () -> confirm("断开 VPN？", "当前设备将停止访问虚拟网络。", "断开", this::disconnect));
         action(overview, "刷新状态", false, this::refreshStatus);
+        LinearLayout networks = card(home, "网络");
+        text(networks, "已保存网络", 14);
+        profileSpinner = new Spinner(this);
+        profileAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<>());
+        profileAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        profileSpinner.setAdapter(profileAdapter);
+        profileSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (loadingProfiles || addingCode || position < 0 || position >= profileStore.profiles.size()) return;
+                if (active() || busy) {
+                    showError("请先断开当前 VPN 再切换网络");
+                    return;
+                }
+                NetworkProfiles.Profile profile = profileStore.profiles.get(position);
+                if (profile.id.equals(profileStore.selected)) return;
+                profileStore.selected = profile.id;
+                NetworkProfiles.save(getApplicationContext(), profileStore);
+                if (!profile.config.isEmpty()) persist(profile.config, false);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        networks.addView(profileSpinner);
+        codeServerField = addField(networks, "服务器地址（数字码查询）", "https://control.lt12138.top");
+        codeServerField.setText("https://control.lt12138.top");
+        codeField = addField(networks, "10 位数字加入码", "");
+        codeField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        action(networks, "添加网络", false, this::addNetworkByCode);
+        text(networks, "数字码由管理后台生成；切换网络前请断开 VPN。", 14);
         peersView = text(card(home, "对端与路径"), "", 16);
         servicesView = text(card(home, "本机服务"), "", 16);
         routesView = text(card(home, "LAN 路由"), "", 16);
@@ -292,6 +334,105 @@ public class MainActivity extends Activity {
     private String defaultName() {
         String model = Build.MODEL == null ? "device" : Build.MODEL.replace(' ', '-');
         return "android-" + model;
+    }
+
+    private void loadProfiles() {
+        profileStore = NetworkProfiles.load(getApplicationContext());
+        if (profileStore.profiles.isEmpty() && !savedConfig.isEmpty()) {
+            try { upsertProfile(savedConfig); } catch (Exception ignored) { }
+        }
+        boolean found = false;
+        for (NetworkProfiles.Profile profile : profileStore.profiles) {
+            if (profile.id.equals(profileStore.selected)) found = true;
+        }
+        if (!found && !profileStore.profiles.isEmpty()) {
+            profileStore.selected = profileStore.profiles.get(0).id;
+        }
+        NetworkProfiles.save(getApplicationContext(), profileStore);
+        refreshProfileSpinner();
+    }
+
+    private void refreshProfileSpinner() {
+        if (profileSpinner == null || profileAdapter == null) return;
+        loadingProfiles = true;
+        profileAdapter.clear();
+        int selected = 0;
+        for (int i = 0; i < profileStore.profiles.size(); i++) {
+            NetworkProfiles.Profile profile = profileStore.profiles.get(i);
+            profileAdapter.add(profile.name);
+            if (profile.id.equals(profileStore.selected)) selected = i;
+        }
+        profileAdapter.notifyDataSetChanged();
+        if (!profileStore.profiles.isEmpty()) profileSpinner.setSelection(selected, false);
+        loadingProfiles = false;
+    }
+
+    private void upsertProfile(String config) throws Exception {
+        NetworkProfiles.Profile profile = NetworkProfiles.upsert(profileStore, config,
+                config.isEmpty() ? "default" : new JSONObject(config).optString("network", "default"));
+        NetworkProfiles.save(getApplicationContext(), profileStore);
+        refreshProfileSpinner();
+    }
+
+    private void addNetworkByCode() {
+        if (active() || busy || !initialized || addingCode) {
+            showError("请先断开当前 VPN 并等待操作完成");
+            return;
+        }
+        String code = codeField.getText().toString().trim();
+        if (!code.matches("\\d{10}")) {
+            showError("请输入 10 位数字加入码");
+            return;
+        }
+        String server = codeServerField.getText().toString().trim();
+        if (!server.startsWith("http://") && !server.startsWith("https://")) server = "https://" + server;
+        while (server.endsWith("/")) server = server.substring(0, server.length() - 1);
+        final String endpoint = server + "/api/join-codes/" + code;
+        addingCode = true;
+        updateActions();
+        IO.execute(() -> {
+            try {
+                JSONObject profile = fetchJoinCode(endpoint);
+                JSONObject config = buildInviteConfig(profile);
+                String text = config.toString(2);
+                engine.validateConfig(text);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    addingCode = false;
+                    try { upsertProfile(text); } catch (Exception ignored) { }
+                    codeField.setText("");
+                    persist(text, false);
+                    toast("网络已添加，请点击连接");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    addingCode = false;
+                    updateActions();
+                    showError("数字码无效或已过期");
+                });
+            }
+        });
+    }
+
+    private JSONObject fetchJoinCode(String endpoint) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(15000);
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Accept", "application/json");
+        try {
+            int code = connection.getResponseCode();
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
+            try (InputStream input = connection.getInputStream();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int n;
+                while ((n = input.read(buffer)) != -1) output.write(buffer, 0, n);
+                return new JSONObject(output.toString("UTF-8"));
+            }
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private void populate(JSONObject obj) {
@@ -415,11 +556,12 @@ public class MainActivity extends Activity {
     }
 
     private void updateActions() {
-        boolean ready = initialized && !busy && !active();
+        boolean ready = initialized && !busy && !addingCode && !active();
         connect.setText(hasConfig ? "连接" : "加入网络");
         connect.setVisibility(active() ? View.GONE : View.VISIBLE);
         disconnect.setVisibility(active() ? View.VISIBLE : View.GONE);
         disconnect.setEnabled(!pendingConnect && !"stopping".equals(LtmeshStatus.phase));
+        if (profileSpinner != null) profileSpinner.setEnabled(ready);
         for (Button button : new Button[]{connect, join, clear, save}) {
             boolean enabled = ready && (button != clear || hasConfig);
             button.setEnabled(enabled);
@@ -482,6 +624,9 @@ public class MainActivity extends Activity {
                     busy = false;
                     savedConfig = config;
                     hasConfig = !config.isEmpty();
+                    if (!config.isEmpty()) {
+                        try { upsertProfile(config); } catch (Exception ignored) { }
+                    }
                     populate(parsed);
                     updateActions();
                     toast(hasConfig ? "配置已保存" : "配置已清除，身份保留");
