@@ -62,11 +62,15 @@ func inviteTokenHash(token string) string {
 }
 
 func newInviteToken() (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	// A 10-digit numeric code is easier to read aloud/type than a long link
+	// while retaining a large search space for short-lived, limited-use invites.
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		return "", fmt.Errorf("generate invite token: %w", err)
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	n := uint64(raw[0])<<56 | uint64(raw[1])<<48 | uint64(raw[2])<<40 | uint64(raw[3])<<32 |
+		uint64(raw[4])<<24 | uint64(raw[5])<<16 | uint64(raw[6])<<8 | uint64(raw[7])
+	return fmt.Sprintf("%010d", n%10000000000), nil
 }
 
 func newInviteID() (string, error) {
@@ -594,4 +598,28 @@ func stateInvitesFromRuntime(rt *networkRuntime) map[string]stateInvite {
 		out[id] = sn
 	}
 	return out
+}
+
+// InviteNetworkByCode validates an active numeric invite code and returns its
+// network. It never exposes or consumes the invite.
+func (s *Server) InviteNetworkByCode(code string) (string, error) {
+	code = strings.TrimSpace(code)
+	if len(code) != 10 {
+		return "", errorMessage(ErrorInviteInvalid, "invite code is invalid")
+	}
+	hash := inviteTokenHash(code)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for id, rt := range s.networks {
+		for _, inv := range rt.invites {
+			if len(inv.hash) == len(hash) && subtle.ConstantTimeCompare([]byte(inv.hash), []byte(hash)) == 1 {
+				if inv.revoked || !inv.expiresAt.After(now) || inv.uses >= inv.maxUses {
+					return "", errorMessage(ErrorInviteInvalid, "invite code is not available")
+				}
+				return id, nil
+			}
+		}
+	}
+	return "", errorMessage(ErrorInviteInvalid, "invite code is not valid")
 }

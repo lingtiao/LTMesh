@@ -23,6 +23,7 @@ type Options struct {
 	Identity   *identity.Identity
 	ListenAddr string
 	StatePath  string
+	ConfigPath string
 }
 
 type lease struct {
@@ -66,16 +67,17 @@ type leaseSeed struct {
 
 // Server is one authenticated control service managing IPAM and membership.
 type Server struct {
-	cfg       Config
-	ttl       time.Duration
-	identity  *identity.Identity
-	statePath string
-	ln        *quic.Listener
-	transport *quic.Transport
-	udp       *net.UDPConn
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	cfg        Config
+	ttl        time.Duration
+	identity   *identity.Identity
+	statePath  string
+	configPath string
+	ln         *quic.Listener
+	transport  *quic.Transport
+	udp        *net.UDPConn
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 
 	mu         sync.Mutex
 	networks   map[string]*networkRuntime
@@ -134,6 +136,7 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 		ttl:        cfg.LeaseTTL(),
 		identity:   opts.Identity,
 		statePath:  opts.StatePath,
+		configPath: opts.ConfigPath,
 		networks:   runtimes,
 		order:      order,
 		latestConn: make(map[string]uint64),
@@ -181,6 +184,71 @@ func Listen(cfg Config, opts Options) (*Server, error) {
 	}
 	log.Printf("control listening on %s publicKey=%s networks=%v lease_ttl=%s", ln.Addr(), opts.Identity.PublicKeyHex(), networks, cfg.LeaseTTL())
 	return server, nil
+}
+
+// AddNetwork adds an isolated network at runtime and persists it to the
+// control configuration file. Existing runtime/state for other networks is
+// untouched. The JSON file is written atomically.
+func (s *Server) AddNetwork(nc NetworkConfig) error {
+	if s == nil {
+		return errors.New("control server is nil")
+	}
+	normalized, err := normalizeNetworkConfig(&nc)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.networks[nc.ID]; exists {
+		return errorMessage(ErrorInvalidMessage, "network already exists")
+	}
+	if len(s.cfg.Networks) >= MaxNetworks {
+		return fmt.Errorf("networks has %d entries; maximum is %d", len(s.cfg.Networks)+1, MaxNetworks)
+	}
+	for i := range s.cfg.Networks {
+		existing, err := normalizeNetworkConfig(&s.cfg.Networks[i])
+		if err != nil {
+			return fmt.Errorf("existing network %q: %w", s.cfg.Networks[i].ID, err)
+		}
+		if cidrOverlap(existing, normalized) {
+			return fmt.Errorf("cidr %s overlaps existing network %q", nc.CIDR, existing.cfg.ID)
+		}
+	}
+	if s.configPath == "" {
+		return errors.New("control config path is required to add a network")
+	}
+	next := s.cfg
+	next.Networks = append(append([]NetworkConfig(nil), s.cfg.Networks...), nc)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if err := writeControlConfig(s.configPath, next); err != nil {
+		return err
+	}
+	rt := &networkRuntime{
+		parsed:         normalized,
+		leases:         make(map[string]*lease),
+		byIP:           make(map[uint32]string),
+		services:       make(map[string][]Service),
+		gateways:       make(map[string]gatewayRuntime),
+		dynamicMembers: make(map[string]MemberConfig),
+		revoked:        make(map[string]struct{}),
+		invites:        make(map[string]*inviteRuntime),
+	}
+	s.cfg = next
+	s.networks[nc.ID] = rt
+	s.order = append(s.order, nc.ID)
+	if err := s.persistLocked(); err != nil {
+		delete(s.networks, nc.ID)
+		s.order = s.order[:len(s.order)-1]
+		s.cfg.Networks = s.cfg.Networks[:len(s.cfg.Networks)-1]
+		return err
+	}
+	return nil
+}
+
+func cidrOverlap(a, b *parsedNetwork) bool {
+	return a.cidr.Contains(b.cidr.IP) || b.cidr.Contains(a.cidr.IP)
 }
 
 // Addr returns the bound control service address.

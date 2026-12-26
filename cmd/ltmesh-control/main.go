@@ -64,6 +64,7 @@ func run() error {
 		Identity:   id,
 		ListenAddr: *listenAddr,
 		StatePath:  *statePath,
+		ConfigPath: *configPath,
 	})
 	if err != nil {
 		return err

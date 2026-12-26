@@ -222,6 +222,22 @@ function renderDetail(detail) {
     [r.name, r.cidr, r.masquerade ? "开启" : "关闭", key(r.owner_public_key), allowed(r)]), "暂无已发布 LAN 路由。");
 }
 
+$("create-network-form").onsubmit = event => {
+  event.preventDefault();
+  run(async () => {
+    await request("/api/networks", {
+      id: $("new-network-id").value.trim(),
+      name: $("new-network-name").value.trim(),
+      cidr: $("new-network-cidr").value.trim(),
+      pool_start: $("new-network-pool-start").value.trim(),
+      pool_end: $("new-network-pool-end").value.trim()
+    });
+    $("create-network-form").reset();
+    notify("网络已添加");
+    await refreshStatus();
+  });
+};
+
 $("login-btn").onclick = () => {
   const token = $("token").value.trim();
   if (!token) { $("login-error").textContent = "请输入管理 token"; return; }
@@ -252,12 +268,21 @@ $("invite-form").onsubmit = event => {
     const result = await request(networkPath(currentNetwork) + "/invites", {
       name: $("invite-name").value.trim(), ttl_seconds: Number($("invite-ttl").value) * 60, max_uses: Number($("invite-uses").value)
     });
+    $("invite-code").textContent = result.code || result.token;
     $("invite-link").textContent = result.link;
     $("invite-qr").src = "data:image/png;base64," + result.qr_png_base64;
     dialog.showModal();
     $("invite-form").reset();
     await refreshStatus();
   });
+};
+$("copy-code").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("invite-code").textContent);
+    $("copy-status").textContent = "数字码已复制";
+  } catch (_) {
+    $("copy-status").textContent = "剪贴板不可用，请手动选择数字码。";
+  }
 };
 $("copy-link").onclick = async () => {
   try {
@@ -269,7 +294,7 @@ $("copy-link").onclick = async () => {
 };
 $("close").onclick = () => dialog.close();
 dialog.onclose = () => {
-  $("invite-link").textContent = $("copy-status").textContent = "";
+  $("invite-code").textContent = $("invite-link").textContent = $("copy-status").textContent = "";
   $("invite-qr").removeAttribute("src");
 };
 window.addEventListener("pagehide", () => { if (dialog.open) { dialog.close(); dialog.onclose(); } });

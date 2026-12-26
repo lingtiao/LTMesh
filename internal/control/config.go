@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -273,4 +274,39 @@ func ipToUint32(ip net.IP) (uint32, error) {
 		return 0, errors.New("not an IPv4 address")
 	}
 	return binary.BigEndian.Uint32(ip4), nil
+}
+
+// writeControlConfig atomically rewrites the control JSON configuration.
+func writeControlConfig(path string, cfg Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode control config: %w", err)
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, ".control-config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create control config temp file: %w", err)
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	if err := temp.Chmod(0o600); err != nil {
+		temp.Close()
+		return fmt.Errorf("chmod control config temp file: %w", err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return fmt.Errorf("write control config temp file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return fmt.Errorf("sync control config temp file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close control config temp file: %w", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("replace control config: %w", err)
+	}
+	return nil
 }

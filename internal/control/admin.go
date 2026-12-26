@@ -137,6 +137,8 @@ func (s *Server) StartAdmin(opts AdminOptions) (*AdminServer, error) {
 	})
 	mux.HandleFunc("GET /api/health", a.handleHealth)
 	mux.HandleFunc("GET /api/status", a.auth(a.handleStatus))
+	mux.HandleFunc("POST /api/networks", a.auth(a.handleCreateNetwork))
+	mux.HandleFunc("GET /api/join-codes/{code}", a.handleJoinCode)
 	mux.HandleFunc("GET /api/networks/{id}", a.auth(a.handleNetwork))
 	mux.HandleFunc("POST /api/networks/{id}/invites", a.auth(a.handleCreateInvite))
 	mux.HandleFunc("POST /api/networks/{id}/invites/{invite}/revoke", a.auth(a.handleRevokeInvite))
@@ -470,9 +472,66 @@ func (a *AdminServer) handleCreateInvite(w http.ResponseWriter, r *http.Request)
 	writeAdminJSON(w, http.StatusCreated, map[string]any{
 		"invite":        view,
 		"token":         token,
+		"code":          token,
 		"link":          link,
 		"qr_png_base64": base64.StdEncoding.EncodeToString(pngData),
 	})
+}
+
+// handleCreateNetwork creates a new isolated network at runtime and persists
+// its definition to the control configuration file.
+func (a *AdminServer) handleCreateNetwork(w http.ResponseWriter, r *http.Request) {
+	if a.server == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "control server unavailable")
+		return
+	}
+	var request struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		CIDR      string `json:"cidr"`
+		PoolStart string `json:"pool_start"`
+		PoolEnd   string `json:"pool_end"`
+	}
+	if err := decodeAdminBody(r, &request); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.server.AddNetwork(NetworkConfig{
+		ID: request.ID, Name: request.Name, CIDR: request.CIDR,
+		PoolStart: request.PoolStart, PoolEnd: request.PoolEnd,
+	}); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeAdminJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": request.ID})
+}
+
+// handleJoinCode is the unauthenticated, read-only short-code resolver used by
+// mobile onboarding. The code is the invitation credential, so the response is
+// the same public join profile that would otherwise be embedded in a link.
+func (a *AdminServer) handleJoinCode(w http.ResponseWriter, r *http.Request) {
+	if a.server == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "control server unavailable")
+		return
+	}
+	code := r.PathValue("code")
+	network, err := a.server.InviteNetworkByCode(code)
+	if err != nil {
+		writeAdminError(w, http.StatusNotFound, "join code is not available")
+		return
+	}
+	profile := joinprofile.Profile{
+		V: joinprofile.Version, Network: network,
+		Control: a.opts.PublicControl, ControlKey: a.server.identity.PublicKeyHex(),
+		Rendezvous: a.opts.Rendezvous, ServerKey: a.opts.ServerKey,
+		Relay: a.opts.Relay, RelayKey: a.opts.RelayKey, ForceRelay: a.opts.ForceRelay,
+		Invite: code, Name: "",
+	}
+	if err := profile.Validate(); err != nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "join profile is not configured")
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, profile)
 }
 
 func (a *AdminServer) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {

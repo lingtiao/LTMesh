@@ -33,6 +33,17 @@
           <dl id="advertised"></dl>
         </section>
       </section>
+      <section class="card" id="create-network">
+        <div class="bar"><h2>添加新网络</h2></div>
+        <form id="create-network-form">
+          <label>网络 ID<input id="new-network-id" maxlength="64" required pattern="[a-zA-Z0-9_-]+" placeholder="例如 office"></label>
+          <label>名称<input id="new-network-name" maxlength="64" required placeholder="例如 办公室"></label>
+          <label>CIDR<input id="new-network-cidr" required value="10.243.0.0/24" placeholder="10.243.0.0/24"></label>
+          <label>地址池开始<input id="new-network-pool-start" required value="10.243.0.10"></label>
+          <label>地址池结束<input id="new-network-pool-end" required value="10.243.0.200"></label>
+          <button type="submit">添加网络</button>
+        </form>
+      </section>
       <section class="card" id="directory">
         <div class="bar"><h2>网络</h2><input id="filter" type="search" aria-label="搜索网络" placeholder="按名称、ID 或 CIDR 搜索"></div>
         <div class="scroll" id="networks"></div>
@@ -71,10 +82,12 @@
     </div>
     <dialog id="invite-created" aria-labelledby="created-title">
       <h2 id="created-title">邀请已创建</h2>
-      <p>链接和二维码只显示一次，请私下分享；关闭后将无法再次查看。</p>
+      <p>数字加入码、链接和二维码只显示一次，请私下分享；关闭后将无法再次查看。</p>
+      <p><strong>数字加入码（10 位）</strong></p>
+      <pre id="invite-code" class="invite-code" tabindex="0"></pre>
       <img id="invite-qr" alt="邀请二维码" width="280" height="280">
       <pre id="invite-link" tabindex="0"></pre>
-      <div class="bar"><button id="copy-link">复制链接</button><button class="secondary" id="close">关闭</button></div>
+      <div class="bar"><button id="copy-code">复制数字码</button><button id="copy-link">复制链接</button><button class="secondary" id="close">关闭</button></div>
       <div id="copy-status" role="status"></div>
     </dialog>
     <div id="toast" role="status"></div>
