@@ -157,12 +157,20 @@ type Config struct {
 	AllowEmptyPeers bool `json:"-"`
 
 	// AllowAllServices opens inbound TCP/UDP ports to every authorized peer in
-	// the network. The default false preserves the explicit service ACL.
-	AllowAllServices bool `json:"allow_all_services,omitempty"`
+	// the network. It defaults to true; set allow_all_services=false to restore
+	// the explicit per-port service ACL.
+	AllowAllServices *bool `json:"allow_all_services,omitempty"`
 }
 
 // RendezvousEnabled reports whether a rendezvous server is configured.
 func (c *Config) RendezvousEnabled() bool { return c.Rendezvous != "" }
+
+// AllowAllServicesEnabled reports whether every authorized network peer may
+// reach local TCP/UDP ports without an explicit services entry. The default
+// is open; an explicit allow_all_services=false restores the service ACL.
+func (c *Config) AllowAllServicesEnabled() bool {
+	return c == nil || c.AllowAllServices == nil || *c.AllowAllServices
+}
 
 // RelayEnabled reports whether a relay server is configured.
 func (c *Config) RelayEnabled() bool { return c.Relay != "" }

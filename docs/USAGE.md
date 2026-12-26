@@ -105,6 +105,16 @@ systemctl status ltmesh
 systemctl restart ltmesh
 ```
 
+## 4.1 端口访问边界
+
+默认情况下，组网内的授权 peer 可以直接访问本机所有 TCP/UDP 端口，不需要逐端口发布服务。需要恢复显式端口白名单时，在节点配置中写：
+
+```json
+"allow_all_services": false
+```
+
+Windows 系统防火墙仍然生效；跨设备访问某个端口前，需要确保 Windows 防火墙允许该端口。
+
 ## 5. Windows 节点
 
 安装后从开始菜单启动 **LTMesh** 原生 GUI；它直接调用本机管理 API，不使用浏览器网页。本机管理 API 仍在 `http://127.0.0.1:7781/`（供兼容/调试），但 Windows 日常操作使用原生 GUI。

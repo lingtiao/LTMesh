@@ -697,7 +697,7 @@ func newNode(ctx context.Context, cfg *config.Config, id *identity.Identity, win
 	}
 	node.routes = newRoutingTable(local4, node.peers)
 	node.acl = newPacketACL(local4, node.peers, cfg.Services, cfg.LANRoutes...)
-	node.acl.allowAllServices = cfg.AllowAllServices
+	node.acl.allowAllServices = cfg.AllowAllServicesEnabled()
 
 	lanRoutes := make([]string, 0)
 	seenLANRoutes := make(map[string]struct{})
