@@ -951,32 +951,47 @@ func (n *Node) runPeer(ctx context.Context, peer *peerState) {
 	defer n.wg.Done()
 	defer n.peerWG.Done()
 	defer peer.finish()
-	link, err := peer.establish(ctx)
-	if err != nil {
-		log.Printf("peer %s failed: %v", peer.name, err)
-		return
-	}
-	peer.setLink(link)
-	// A relay session may have arrived while the direct attempt was still
-	// running (or vice versa). Close any duplicate inbound link/session now
-	// that this peer has its chosen link.
-	peer.closeInbound()
-	log.Printf("peer connected name=%s remote=%s localKey=%s peerKey=%s", peer.name, link.RemoteAddr(), link.LocalKey(), link.RemoteKey())
+	for {
+		link, err := peer.establish(ctx)
+		if err != nil {
+			log.Printf("peer %s failed: %v", peer.name, err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
+		peer.setLink(link)
+		// A relay session may have arrived while the direct attempt was still
+		// running (or vice versa). Close any duplicate inbound link/session now
+		// that this peer has its chosen link.
+		peer.closeInbound()
+		log.Printf("peer connected name=%s remote=%s localKey=%s peerKey=%s", peer.name, link.RemoteAddr(), link.LocalKey(), link.RemoteKey())
 
-	senderCtx, cancelSender := context.WithCancel(ctx)
-	var senderWG sync.WaitGroup
-	senderWG.Add(1)
-	go func() {
-		defer senderWG.Done()
-		peer.sendLoop(senderCtx)
-	}()
-	err = peer.receiveLoop(ctx, link)
-	cancelSender()
-	peer.clearLink(link)
-	_ = link.Close()
-	senderWG.Wait()
-	log.Printf("peer disconnected name=%s err=%v tx=%d rx=%d txDrops=%d rxDrops=%d",
-		peer.name, err, peer.stats.txPackets.Load(), peer.stats.rxPackets.Load(), peer.stats.txDrops.Load(), peer.stats.rxDrops.Load())
+		senderCtx, cancelSender := context.WithCancel(ctx)
+		var senderWG sync.WaitGroup
+		senderWG.Add(1)
+		go func() {
+			defer senderWG.Done()
+			peer.sendLoop(senderCtx)
+		}()
+		err = peer.receiveLoop(ctx, link)
+		cancelSender()
+		peer.clearLink(link)
+		_ = link.Close()
+		senderWG.Wait()
+		log.Printf("peer disconnected name=%s err=%v tx=%d rx=%d txDrops=%d rxDrops=%d",
+			peer.name, err, peer.stats.txPackets.Load(), peer.stats.rxPackets.Load(), peer.stats.txDrops.Load(), peer.stats.rxDrops.Load())
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 func (n *Node) acceptDirect() {
