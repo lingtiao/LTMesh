@@ -224,7 +224,6 @@ namespace LTMeshGui
             restartButton = MakeButton("重启", Theme.CardAlt, Theme.Text, 110);
             restartButton.Location = new Point(394, 240); restartButton.Click += delegate { CoreAction("restart"); };
             card.Controls.Add(startButton); card.Controls.Add(stopButton); card.Controls.Add(restartButton);
-            pages.Add("overview", overview);
 
             Panel networks = NewPage("networks");
             networks.Controls.Add(LabelAt("网络实例", 24, 18, 18f, FontStyle.Bold));
@@ -232,7 +231,6 @@ namespace LTMeshGui
             networkInfoLabel = LabelAt("", 24, 92);
             networkInfoLabel.MaximumSize = new Size(820, 0);
             networks.Controls.Add(netNote); networks.Controls.Add(networkInfoLabel);
-            pages.Add("networks", networks);
 
             Panel services = NewPage("services");
             services.Controls.Add(LabelAt("服务", 24, 18, 18f, FontStyle.Bold));
@@ -241,7 +239,6 @@ namespace LTMeshGui
             servicesLabel = LabelAt("", 24, 110);
             servicesLabel.MaximumSize = new Size(820, 0);
             services.Controls.Add(serviceNote); services.Controls.Add(servicesLabel);
-            pages.Add("services", services);
 
             Panel logs = NewPage("logs");
             logs.Controls.Add(LabelAt("日志", 24, 18, 18f, FontStyle.Bold));
@@ -250,14 +247,12 @@ namespace LTMeshGui
             logs.Controls.Add(logsButton);
             logsBox = new RichTextBox { Location = new Point(24, 100), Size = new Size(820, 460), BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.None, Font = new Font("Consolas", 9.5f), ReadOnly = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             logs.Controls.Add(logsBox);
-            pages.Add("logs", logs);
 
             Panel settings = NewPage("settings");
             settings.Controls.Add(LabelAt("设置", 24, 18, 18f, FontStyle.Bold));
             settingsInfoLabel = LabelAt("", 24, 62);
             settingsInfoLabel.MaximumSize = new Size(820, 0);
             settings.Controls.Add(settingsInfoLabel);
-            pages.Add("settings", settings);
 
             content.Controls.Add(overview); content.Controls.Add(networks); content.Controls.Add(services); content.Controls.Add(logs); content.Controls.Add(settings);
             ShowPage("overview");
