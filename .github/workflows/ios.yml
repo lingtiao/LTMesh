@@ -217,6 +217,7 @@ jobs:
             ${{ env.IPA_PATH }}
             ${{ env.IPA_PATH }}.sha256
           if-no-files-found: error
+          retention-days: 7
 
       - name: Optional release
         if: ${{ inputs.release_tag != '' }}
