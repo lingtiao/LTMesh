@@ -209,7 +209,7 @@ return view.extend({
 		}
 
 		var root = E('div', { 'class': 'cbi-map', id: 'ltmesh' }, [
-			E('h2', {}, _('LTMesh')),
+			E('h2', {}, [E('img', {src: '/luci-static/resources/ltmesh-logo.svg', alt: '', style: 'width:32px;height:32px;border-radius:8px;vertical-align:middle;margin-right:8px'}), 'LTMesh']),
 			section(_('一键加入'), [
 				E('p', { 'class': 'cbi-section-descr' }, _('导入会替换控制面配置并启动或重启核心，节点身份保持不变。')),
 				E('label', { 'for': 'ltmesh-invite' }, _('邀请链接')), invite,

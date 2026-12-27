@@ -81,3 +81,5 @@ dialog::backdrop { background: #07132999; }
   #filter, form button { width: 100%; }
   #invite-link { max-height: 5em; }
 }
+
+.mark.logo { background: transparent; padding: 0; border-radius: 11px; object-fit: contain; }

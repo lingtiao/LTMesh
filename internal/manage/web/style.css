@@ -112,3 +112,5 @@ td select[multiple], td .mono { min-width: 192px; display: block; }
   tr { padding-block: 8px; border-top: 1px solid var(--border); }
   td select[multiple], td .mono { min-width: 0; }
 }
+
+.brand-logo { width: 40px; height: 40px; border-radius: 12px; display: block; }

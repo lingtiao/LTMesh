@@ -132,6 +132,9 @@ func (s *Server) StartAdmin(opts AdminOptions) (*AdminServer, error) {
 	mux.HandleFunc("GET /{$}", a.handleIndex)
 	mux.HandleFunc("GET /admin.js", a.handleAdminJS)
 	mux.HandleFunc("GET /admin.css", a.handleAdminCSS)
+	mux.HandleFunc("GET /logo.svg", func(w http.ResponseWriter, r *http.Request) {
+		a.serveAsset(w, r, "adminui/logo.svg", "image/svg+xml")
+	})
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})

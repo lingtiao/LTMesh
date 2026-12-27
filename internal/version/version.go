@@ -4,4 +4,4 @@
 package version
 
 // Version is the ltmesh release version.
-var Version = "0.4.0"
+var Version = "0.5.0"

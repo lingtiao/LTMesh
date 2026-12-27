@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LTMesh 节点管理</title>
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,7 +13,7 @@
 </defs></svg>
 <div id="login-panel" class="login-panel">
   <form id="login-form" class="login-card card">
-    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>LTMesh</div>
+    <div class="brand"><img class="brand-logo" src="/static/logo.svg" alt="LTMesh">LTMesh</div>
     <h1>节点管理</h1>
     <p class="muted">使用本节点的管理 token 登录，默认文件为 <code>&lt;state-dir&gt;/management.token</code>.</p>
     <label>管理 token<input id="token-input" type="password" autocomplete="off" spellcheck="false" required></label>
@@ -22,7 +23,7 @@
 </div>
 <div id="app" hidden>
   <header>
-    <div class="brand"><svg aria-hidden="true"><use href="#mesh"/></svg>LTMesh</div>
+    <div class="brand"><img class="brand-logo" src="/static/logo.svg" alt="LTMesh">LTMesh</div>
     <div class="actions"><span class="muted" id="app-version"></span><button id="logout-button">退出登录</button></div>
   </header>
   <nav aria-label="功能分区">

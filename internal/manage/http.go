@@ -328,6 +328,8 @@ func (h *httpHandler) serveStatic(w http.ResponseWriter, r *http.Request) {
 		name = "web/app.js"
 	case "/static/style.css":
 		name = "web/style.css"
+	case "/static/logo.svg":
+		name = "web/logo.svg"
 	case "/favicon.ico":
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -348,6 +350,8 @@ func (h *httpHandler) serveStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	case strings.HasSuffix(name, ".css"):
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(name, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
 	}
 	_, _ = w.Write(data)
 }
