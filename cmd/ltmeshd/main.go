@@ -277,6 +277,7 @@ func run() (retErr error) {
 		manageToken   = flag.String("manage-token-file", "", "management bearer-token file (default: <state-dir>/management.token)")
 		manageLog     = flag.String("manage-log-file", "", "optional rotating redacted management log file (Linux default: stderr/journald)")
 		manageNoAuto  = flag.Bool("manage-no-auto-start", false, "do not auto-start the managed core when the management server starts")
+		manageAPIOnly = flag.Bool("manage-api-only", false, "serve the management API only; disable the legacy browser UI")
 		manageRestart = flag.Bool("manage-auto-restart", false, "retry a failed or unexpectedly exited managed core (service-style)")
 		versionFlag   = flag.Bool("version", false, "print version and exit")
 		checkConfig   = flag.Bool("check-config", false, "validate --config (and static LAN gateway settings) and exit")
@@ -339,7 +340,7 @@ func run() (retErr error) {
 				return fmt.Errorf("--manage cannot be combined with --%s", name)
 			}
 		}
-		return runManage(*configPath, *identityPath, id, *wintunDLL, *manageAddr, *manageState, *manageToken, *manageLog, !*manageNoAuto, *manageRestart)
+		return runManage(*configPath, *identityPath, id, *wintunDLL, *manageAddr, *manageState, *manageToken, *manageLog, !*manageNoAuto, *manageRestart, *manageAPIOnly)
 	}
 	if *configPath != "" {
 		for _, name := range []string{

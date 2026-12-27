@@ -14,11 +14,12 @@ import (
 )
 
 type httpHandler struct {
-	manager *Manager
+	manager      *Manager
+	disableWebUI bool
 }
 
 func newHTTPHandler(m *Manager) http.Handler {
-	return &httpHandler{manager: m}
+	return &httpHandler{manager: m, disableWebUI: m != nil && m.disableWebUI}
 }
 
 func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,10 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		h.handleAPI(w, r)
+		return
+	}
+	if h.disableWebUI {
+		http.NotFound(w, r)
 		return
 	}
 	h.serveStatic(w, r)

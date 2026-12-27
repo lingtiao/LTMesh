@@ -112,7 +112,7 @@ function Cmd-Add {
         Set-Content -Path (Join-Path $stateDir 'settings.json') -Value $settings -Encoding ascii
     }
 
-    $arguments = '--manage --config "' + (Join-Path $netDir "$Net.json") + '" --identity "' + $identity + '" --manage-state-dir "' + $stateDir + '" --manage-addr 127.0.0.1:' + $port + ' --manage-log-file "' + (Join-Path $stateDir 'logs\ltmeshd.log') + '"'
+    $arguments = '--manage --manage-api-only --config "' + (Join-Path $netDir "$Net.json") + '" --identity "' + $identity + '" --manage-state-dir "' + $stateDir + '" --manage-addr 127.0.0.1:' + $port + ' --manage-log-file "' + (Join-Path $stateDir 'logs\ltmeshd.log') + '"'
     if (-not $NoStartupTask) {
         $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $InstallDir
         $trigger = New-ScheduledTaskTrigger -AtLogOn

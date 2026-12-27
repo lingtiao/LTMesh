@@ -49,6 +49,9 @@ type Options struct {
 	Logs         *LogRing
 	StartCore    CoreRunner
 	AutoStart    bool
+	// DisableWebUI keeps the API available but returns 404 for the legacy
+	// browser UI. Native desktop clients do not need the embedded web page.
+	DisableWebUI bool
 	// AutoRestart retries a failed or unexpectedly exited core after a short
 	// delay. Explicit stop requests do not trigger a restart.
 	AutoRestart bool
@@ -73,6 +76,7 @@ type Manager struct {
 	startCore    CoreRunner
 	autoStart    bool
 	autoRestart  bool
+	disableWebUI bool
 
 	mu             sync.Mutex
 	cfg            *config.Config
@@ -142,7 +146,7 @@ func NewManager(opts Options) (*Manager, error) {
 		stateDir: stateDir, listenAddr: listenAddr, tokenFile: tokenFile,
 		settingsPath: filepath.Join(stateDir, "settings.json"),
 		logs:         opts.Logs, startCore: opts.StartCore, autoStart: opts.AutoStart,
-		autoRestart: opts.AutoRestart, wintunDLL: opts.WintunDLL,
+		autoRestart: opts.AutoRestart, wintunDLL: opts.WintunDLL, disableWebUI: opts.DisableWebUI,
 	}
 	if m.logs == nil {
 		m.logs = NewLogRing(1000, hex.EncodeToString(opts.Identity.Private))
