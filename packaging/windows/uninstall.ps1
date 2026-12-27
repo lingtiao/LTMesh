@@ -39,7 +39,8 @@ Get-CimInstance Win32_Process -Filter "Name='ltmeshd.exe'" -ErrorAction Silently
 foreach ($name in @('ltmeshd.exe', 'ltmesh-server.exe', 'ltmesh-relay.exe', 'ltmesh-control.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'uninstall.ps1', 'ltmesh-networks.ps1', 'LTMeshGui.exe')) {
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir $name)
 }
-Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir 'docs\DEPLOYMENT.md')
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir 'docs')
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $InstallDir 'gui')
 try {
     $programs = [Environment]::GetFolderPath('Programs')
     if ($programs) { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $programs 'ltmesh Management.url') }

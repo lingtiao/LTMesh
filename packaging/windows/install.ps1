@@ -27,8 +27,12 @@ Copy-Item -Force (Join-Path $source 'bin\*.exe') $InstallDir
 foreach ($doc in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
     if (Test-Path (Join-Path $source $doc)) { Copy-Item -Force (Join-Path $source $doc) (Join-Path $InstallDir $doc) }
 }
-if (Test-Path (Join-Path $source 'docs\DEPLOYMENT.md')) {
-    Copy-Item -Force (Join-Path $source 'docs\DEPLOYMENT.md') (Join-Path $InstallDir 'docs\DEPLOYMENT.md')
+if (Test-Path (Join-Path $source 'docs')) {
+    Copy-Item -Recurse -Force (Join-Path $source 'docs\*') (Join-Path $InstallDir 'docs')
+}
+if (Test-Path (Join-Path $source 'gui\ltmesh_gui.exe')) {
+    if (Test-Path (Join-Path $InstallDir 'gui')) { Remove-Item -Recurse -Force (Join-Path $InstallDir 'gui') }
+    Copy-Item -Recurse -Force (Join-Path $source 'gui') (Join-Path $InstallDir 'gui')
 }
 Copy-Item -Force (Join-Path $source 'uninstall.ps1') (Join-Path $InstallDir 'uninstall.ps1')
 if (Test-Path (Join-Path $source 'ltmesh-networks.ps1')) {
