@@ -292,16 +292,25 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
       return;
     }
     final exe = Platform.resolvedExecutable;
-    final vbs = '${File(exe).parent.path}\\ltmesh-startup.vbs';
     final appData = Platform.environment['APPDATA'] ?? '';
-    final shortcut = '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\LTMesh.lnk';
-    final shortcutQ = shortcut.replaceAll("'", "''");
-    final ps = enabled
-        ? "\$ws = New-Object -ComObject WScript.Shell; \$s = \$ws.CreateShortcut('$shortcutQ'); \$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'; \$s.Arguments = '\"$vbs\"'; \$s.WorkingDirectory = '${File(exe).parent.path}'; \$s.IconLocation = '$exe,0'; \$s.Save(); Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'LTMeshGui' -ErrorAction SilentlyContinue"
-        : "Remove-Item -Force -ErrorAction SilentlyContinue '$shortcutQ'; Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'LTMeshGui' -ErrorAction SilentlyContinue";
-    final result = await Process.run('powershell.exe', ['-NoProfile', '-Command', ps], runInShell: false);
-    if (result.exitCode != 0) {
-      if (mounted) setState(() => error = (enabled ? '设置开机自启失败：' : '取消开机自启失败：') + result.stderr.toString());
+    final startupDir = '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup';
+    final startupFile = File('$startupDir\\ltmesh-autostart.vbs');
+    final legacyShortcut = File('$startupDir\\LTMesh.lnk');
+    try {
+      if (enabled) {
+        Directory(startupDir).createSync(recursive: true);
+        final escapedExe = exe.replaceAll('"', '""');
+        startupFile.writeAsStringSync(
+          'Set shell = CreateObject("WScript.Shell")\r\n'
+          'shell.Run """$escapedExe""", 1, False\r\n',
+          flush: true,
+        );
+      } else {
+        if (startupFile.existsSync()) startupFile.deleteSync();
+      }
+      if (legacyShortcut.existsSync()) legacyShortcut.deleteSync();
+    } catch (e) {
+      if (mounted) setState(() => error = (enabled ? '设置开机自启失败：' : '取消开机自启失败：') + e.toString());
       return;
     }
     setState(() => startupWithWindows = enabled);
