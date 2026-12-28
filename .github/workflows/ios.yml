@@ -27,7 +27,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   ios:
@@ -226,6 +226,35 @@ jobs:
             ${{ env.IPA_PATH }}.sha256
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish TrollStore IPA to the existing v0.5.0 release
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          ipa="dist/ios/ltmesh-$VERSION-ios-trollstore.ipa"
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          python3 - "$sums" "$ipa.sha256" "$ipa" <<'PY'
+          import sys
+          from pathlib import Path
+          sums, checksum, ipa = map(Path, sys.argv[1:])
+          existing = sums.read_text(encoding="utf-8").splitlines()
+          updated = [line for line in existing if line.split(maxsplit=1)[-1].lstrip("*") != ipa.name]
+          entry = checksum.read_text(encoding="utf-8").strip()
+          if not entry or entry.split(maxsplit=1)[-1].lstrip("*") != ipa.name:
+              raise SystemExit("IPA checksum does not name the expected release asset")
+          updated.append(entry)
+          sums.write_text("\n".join(updated) + "\n", encoding="utf-8")
+          PY
+          gh release upload "$tag" "$ipa" "$ipa.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" "$sums" --repo "$GITHUB_REPOSITORY" --clobber
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+          printf '\n\n## iOS tunnel startup repair (Build 9)\n\n- Replaced the iOS TrollStore IPA with the startup-diagnostics and invite-retry fix.\n- The app now keeps invite data until the VPN actually connects and preserves logs when startup fails.\n- SHA-256 checksums were refreshed.\n' >> "$notes"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
 
       - name: Optional release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
