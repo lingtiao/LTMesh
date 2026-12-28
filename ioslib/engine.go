@@ -565,7 +565,6 @@ func (e *Engine) RestartRequested() bool {
 // RestartWithFD starts the core again on a fresh fd after a membership change.
 func (e *Engine) RestartWithFD(fd int) error {
 	e.mu.Lock()
-	e.restartRequested = false
 	cfgCopy := e.controlCfg
 	e.mu.Unlock()
 	if cfgCopy == nil {
@@ -577,7 +576,13 @@ func (e *Engine) RestartWithFD(fd int) error {
 		closeIOSFD(fd)
 		return err
 	}
-	return e.start(string(data), fd, true)
+	err = e.start(string(data), fd, true)
+	if err == nil {
+		e.mu.Lock()
+		e.restartRequested = false
+		e.mu.Unlock()
+	}
+	return err
 }
 func (e *Engine) failWith(prefix string, err error) {
 	e.mu.Lock()
