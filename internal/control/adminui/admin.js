@@ -172,6 +172,20 @@ function selectPage(page) {
 }
 for (const button of tabs) button.onclick = () => selectPage(button.dataset.page);
 
+function setMemberFixedIP(path, member) {
+  const button = element("button", "固定 IP", "secondary fixed-ip-member");
+  button.onclick = () => {
+    const fixed = prompt("固定 IP（留空清除）", member.fixed_ip || member.virtual_ip || "");
+    if (fixed === null) return;
+    run(async () => {
+      await request(path + "/members/fixed-ip", { public_key: member.public_key, fixed_ip: fixed.trim() });
+      notify(fixed.trim() ? "固定 IP 已保存" : "固定 IP 已清除");
+      await refreshStatus();
+    });
+  };
+  return button;
+}
+
 function renameMember(path, member) {
   const button = element("button", "重命名", "secondary rename-member");
   button.onclick = () => {
@@ -229,12 +243,12 @@ function renderDetail(detail) {
   const members = detail.members_detail || [];
   const key = value => element("code", value);
   const ttl = m => `${m.lease_ttl_seconds ?? 0} 秒`;
-  table("members", ["名称", "公钥", "虚拟 IP", "租约", "来源", "操作"], members.map(m => [
-    m.name, key(m.public_key), m.virtual_ip || "无租约", m.has_lease ? ttl(m) : "—", m.dynamic ? "动态" : "静态",
+  table("members", ["名称", "公钥", "固定 IP", "虚拟 IP", "租约", "来源", "操作"], members.map(m => [
+    m.name, key(m.public_key), m.fixed_ip || "—", m.virtual_ip || "无租约", m.has_lease ? ttl(m) : "—", m.dynamic ? "动态" : "静态",
     (() => {
       const actions = document.createElement("span");
       actions.className = "actions";
-      actions.append(renameMember(path, m),
+      actions.append(setMemberFixedIP(path, m), renameMember(path, m),
         destructive("移除 / 撤销", "remove-member", `移除 ${m.name}（${m.public_key.slice(0, 12)}…）并释放其租约？`,
           path + "/members/remove", { public_key: m.public_key }));
       return actions;

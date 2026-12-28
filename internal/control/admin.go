@@ -148,6 +148,7 @@ func (s *Server) StartAdmin(opts AdminOptions) (*AdminServer, error) {
 	mux.HandleFunc("POST /api/networks/{id}/members", a.auth(a.handleAddMember))
 	mux.HandleFunc("POST /api/networks/{id}/members/remove", a.auth(a.handleRemoveMember))
 	mux.HandleFunc("POST /api/networks/{id}/members/rename", a.auth(a.handleRenameMember))
+	mux.HandleFunc("POST /api/networks/{id}/members/fixed-ip", a.auth(a.handleSetMemberFixedIP))
 	mux.HandleFunc("DELETE /api/networks/{id}", a.auth(a.handleRemoveNetwork))
 	a.http = &http.Server{Handler: mux}
 	go func() {
@@ -282,6 +283,7 @@ type adminNetworkSummary struct {
 type adminMember struct {
 	Name         string    `json:"name"`
 	PublicKey    string    `json:"public_key"`
+	FixedIP      string    `json:"fixed_ip,omitempty"`
 	VirtualIP    string    `json:"virtual_ip,omitempty"`
 	LeaseExpires time.Time `json:"lease_expires_at,omitempty"`
 	LeaseTTL     int64     `json:"lease_ttl_seconds,omitempty"`
@@ -352,7 +354,7 @@ func (a *AdminServer) networkDetailLocked(id string, now time.Time) (adminNetwor
 	}
 	for _, member := range rt.parsed.members {
 		entry := adminMember{
-			Name: member.Name, PublicKey: member.PublicKey,
+			Name: member.Name, PublicKey: member.PublicKey, FixedIP: member.FixedIP,
 			Dynamic: func() bool { _, ok := rt.dynamicMembers[member.PublicKey]; return ok }(),
 		}
 		if leaseEntry, ok := rt.leases[member.PublicKey]; ok {
@@ -584,6 +586,26 @@ func (a *AdminServer) handleRemoveMember(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := a.server.RemoveMember(r.PathValue("id"), request.PublicKey); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *AdminServer) handleSetMemberFixedIP(w http.ResponseWriter, r *http.Request) {
+	if a.server == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "control server unavailable")
+		return
+	}
+	var request struct {
+		FixedIP   string `json:"fixed_ip"`
+		PublicKey string `json:"public_key"`
+	}
+	if err := decodeAdminBody(r, &request); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.server.SetMemberFixedIP(r.PathValue("id"), request.PublicKey, request.FixedIP); err != nil {
 		writeAdminError(w, http.StatusBadRequest, err.Error())
 		return
 	}

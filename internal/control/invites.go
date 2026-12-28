@@ -346,7 +346,7 @@ func (s *Server) AddMember(network, name, publicKey string) error {
 				rt.revoked[pubHex] = struct{}{}
 				return errorMessage(ErrorInvalidMessage, "member name already exists")
 			}
-			rt.addEffectiveMember(pubHex, MemberConfig{Name: name, PublicKey: pubHex})
+			rt.addEffectiveMember(pubHex, MemberConfig{Name: name, PublicKey: pubHex, FixedIP: static.FixedIP})
 			if err := s.persistLocked(); err != nil {
 				rt.removeEffectiveMember(pubHex)
 				rt.revoked[pubHex] = struct{}{}
@@ -408,8 +408,8 @@ func (s *Server) RenameMember(network, publicKey, name string) error {
 	if _, dynamic := rt.dynamicMembers[pubHex]; dynamic {
 		old := rt.dynamicMembers[pubHex]
 		oldParsed := rt.parsed.members[pubHex]
-		rt.dynamicMembers[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
-		rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
+		rt.dynamicMembers[pubHex] = MemberConfig{Name: name, PublicKey: pubHex, FixedIP: old.FixedIP}
+		rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex, FixedIP: oldParsed.FixedIP}
 		if err := s.persistLocked(); err != nil {
 			rt.dynamicMembers[pubHex] = old
 			rt.parsed.members[pubHex] = oldParsed
@@ -456,7 +456,116 @@ func (s *Server) RenameMember(network, publicKey, name string) error {
 	oldParsed := rt.parsed.members[pubHex]
 	oldCfg := s.cfg
 	s.cfg = next
-	rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
+	rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex, FixedIP: oldParsed.FixedIP}
+	if err := s.persistLocked(); err != nil {
+		s.cfg = oldCfg
+		rt.parsed.members[pubHex] = oldParsed
+		return err
+	}
+	return nil
+}
+
+// SetMemberFixedIP pins an effective member to a fixed virtual IP in the
+// server-side control config/state. An empty fixedIP clears the pin.
+func (s *Server) SetMemberFixedIP(network, publicKey, fixedIP string) error {
+	if s == nil {
+		return errors.New("control server is nil")
+	}
+	key, err := identity.ParsePublicKey(strings.TrimSpace(publicKey))
+	if err != nil {
+		return fmt.Errorf("public_key: %w", err)
+	}
+	pubHex := hex.EncodeToString(key)
+	fixedIP = strings.TrimSpace(fixedIP)
+	var value uint32
+	if fixedIP != "" {
+		ip, err := config.ParseVirtualIPv4("fixed_ip", fixedIP)
+		if err != nil {
+			return err
+		}
+		value, err = ipToUint32(ip)
+		if err != nil {
+			return err
+		}
+		fixedIP = ip.String()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt, ok := s.networks[network]
+	if !ok {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, effective := rt.parsed.members[pubHex]; !effective {
+		return errorMessage(ErrorUnauthorized, "node is not a member of this network")
+	}
+	if fixedIP != "" {
+		if value < rt.parsed.poolStart || value > rt.parsed.poolEnd {
+			return errorMessage(ErrorInvalidPreferred, "fixed_ip must be inside the network address pool")
+		}
+		if _, reserved := rt.parsed.reserved[value]; reserved {
+			return errorMessage(ErrorInvalidPreferred, "fixed_ip is reserved")
+		}
+		for key, member := range rt.parsed.members {
+			if key != pubHex && member.FixedIP == fixedIP {
+				return errorMessage(ErrorInvalidMessage, "fixed_ip is already assigned to another member")
+			}
+		}
+		if owner, taken := rt.byIP[value]; taken && owner != pubHex {
+			return errorMessage(ErrorInvalidMessage, "fixed_ip is currently leased by another member")
+		}
+	}
+	if _, dynamic := rt.dynamicMembers[pubHex]; dynamic {
+		old := rt.dynamicMembers[pubHex]
+		oldParsed := rt.parsed.members[pubHex]
+		updated := old
+		updated.FixedIP = fixedIP
+		rt.dynamicMembers[pubHex] = updated
+		rt.parsed.members[pubHex] = MemberConfig{Name: updated.Name, PublicKey: pubHex, FixedIP: fixedIP}
+		if err := s.persistLocked(); err != nil {
+			rt.dynamicMembers[pubHex] = old
+			rt.parsed.members[pubHex] = oldParsed
+			return err
+		}
+		return nil
+	}
+	index := -1
+	for i := range s.cfg.Networks {
+		if s.cfg.Networks[i].ID == network {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	next := s.cfg
+	next.Networks = append([]NetworkConfig(nil), s.cfg.Networks...)
+	next.Networks[index].Members = append([]MemberConfig(nil), s.cfg.Networks[index].Members...)
+	found := false
+	for i := range next.Networks[index].Members {
+		key, err := identity.ParsePublicKey(next.Networks[index].Members[i].PublicKey)
+		if err == nil && hex.EncodeToString(key) == pubHex {
+			next.Networks[index].Members[i].FixedIP = fixedIP
+			found = true
+			break
+		}
+	}
+	if !found {
+		return errorMessage(ErrorUnauthorized, "member is not a static member")
+	}
+	if s.configPath == "" {
+		return errors.New("control config path is required to set a static member fixed IP")
+	}
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if err := writeControlConfig(s.configPath, next); err != nil {
+		return err
+	}
+	oldParsed := rt.parsed.members[pubHex]
+	oldCfg := s.cfg
+	s.cfg = next
+	rt.parsed.members[pubHex] = MemberConfig{Name: oldParsed.Name, PublicKey: pubHex, FixedIP: fixedIP}
 	if err := s.persistLocked(); err != nil {
 		s.cfg = oldCfg
 		rt.parsed.members[pubHex] = oldParsed
@@ -608,7 +717,7 @@ func applyStateMembership(parsed map[string]*parsedNetwork, state *stateFile) er
 			if err := config.ValidateName("member name", member.Name); err != nil {
 				return fmt.Errorf("state network %s dynamic member name: %w", id, err)
 			}
-			pn.members[pubHex] = MemberConfig{Name: member.Name, PublicKey: pubHex}
+			pn.members[pubHex] = MemberConfig{Name: member.Name, PublicKey: pubHex, FixedIP: member.FixedIP}
 			pn.order = append(pn.order, pubHex)
 		}
 	}
@@ -645,7 +754,7 @@ func applyRuntimeMembership(rt *networkRuntime, sn stateNetwork) error {
 		if _, revoked := rt.revoked[pubHex]; revoked {
 			continue
 		}
-		rt.dynamicMembers[pubHex] = MemberConfig{Name: member.Name, PublicKey: pubHex}
+		rt.dynamicMembers[pubHex] = MemberConfig{Name: member.Name, PublicKey: pubHex, FixedIP: member.FixedIP}
 	}
 	for id, inv := range sn.Invites {
 		rt.invites[id] = &inviteRuntime{

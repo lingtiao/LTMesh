@@ -695,9 +695,37 @@ func (s *Server) acquire(pubHex, network, preferred string) (*lease, time.Durati
 // The caller must hold s.mu and must have checked effective membership.
 func (s *Server) acquireLocked(netState *networkRuntime, pubHex string, preferredIP *uint32, now time.Time) (*lease, time.Duration, []Member, error) {
 	netState.cleanupExpired(now)
+	var fixedIP *uint32
+	if member, ok := netState.parsed.members[pubHex]; ok && member.FixedIP != "" {
+		if ip, err := config.ParseVirtualIPv4("fixed_ip", member.FixedIP); err == nil {
+			if value, err := ipToUint32(ip); err == nil {
+				fixedIP = &value
+			}
+		}
+	}
 	leaseEntry := netState.leases[pubHex]
+	if fixedIP != nil && leaseEntry != nil && leaseEntry.ip != *fixedIP {
+		// A newly pinned address takes effect on the next acquire; release
+		// the old address first so it cannot be reallocated forever.
+		delete(netState.byIP, leaseEntry.ip)
+		delete(netState.leases, pubHex)
+		leaseEntry = nil
+	}
 	if leaseEntry == nil || !leaseEntry.expiresAt.After(now) {
-		ip, found := netState.allocateLocked(preferredIP)
+		var ip uint32
+		var found bool
+		if fixedIP != nil {
+			value := *fixedIP
+			if value >= netState.parsed.poolStart && value <= netState.parsed.poolEnd {
+				if _, reserved := netState.parsed.reserved[value]; !reserved {
+					if _, taken := netState.byIP[value]; !taken {
+						ip, found = value, true
+					}
+				}
+			}
+		} else {
+			ip, found = netState.allocateLocked(preferredIP)
+		}
 		if !found {
 			_ = s.persistLocked()
 			return nil, 0, nil, errorMessage(ErrorPoolExhausted, "no virtual IP is available in this network")
@@ -988,7 +1016,7 @@ func (s *Server) persistLocked() error {
 			Invites:  stateInvitesFromRuntime(rt),
 		}
 		for key, member := range rt.dynamicMembers {
-			sn.Members[key] = stateMember{Name: member.Name}
+			sn.Members[key] = stateMember{Name: member.Name, FixedIP: member.FixedIP}
 		}
 		for key := range rt.revoked {
 			sn.Revoked = append(sn.Revoked, key)

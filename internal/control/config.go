@@ -46,6 +46,7 @@ type NetworkConfig struct {
 type MemberConfig struct {
 	Name      string `json:"name"`
 	PublicKey string `json:"public_key"`
+	FixedIP   string `json:"fixed_ip,omitempty"`
 }
 
 type parsedNetwork struct {
@@ -243,6 +244,28 @@ func normalizeNetworkConfig(nc *NetworkConfig) (*parsedNetwork, error) {
 		}
 		keyHex := hex.EncodeToString(key)
 		m.PublicKey = keyHex
+		if m.FixedIP != "" {
+			ip, err := config.ParseVirtualIPv4(fmt.Sprintf("members[%d].fixed_ip", i), m.FixedIP)
+			if err != nil {
+				return nil, err
+			}
+			value, err := ipToUint32(ip)
+			if err != nil {
+				return nil, fmt.Errorf("members[%d].fixed_ip: %w", i, err)
+			}
+			if value < start || value > end {
+				return nil, fmt.Errorf("members[%d].fixed_ip must be inside the network address pool", i)
+			}
+			if _, reserved := reserved[value]; reserved {
+				return nil, fmt.Errorf("members[%d].fixed_ip is reserved", i)
+			}
+			m.FixedIP = ip.String()
+			for _, existing := range members {
+				if existing.FixedIP == m.FixedIP {
+					return nil, fmt.Errorf("members[%d].fixed_ip duplicates member %q", i, existing.Name)
+				}
+			}
+		}
 		if previous, exists := members[keyHex]; exists {
 			return nil, fmt.Errorf("members[%d].public_key duplicates member %q", i, previous.Name)
 		}

@@ -28,7 +28,8 @@ type stateNetwork struct {
 }
 
 type stateMember struct {
-	Name string `json:"name"`
+	Name    string `json:"name"`
+	FixedIP string `json:"fixed_ip,omitempty"`
 }
 
 type stateInviteUse struct {
