@@ -225,7 +225,7 @@ LuCI 中也可在 **System → Startup** 查看 `ltmesh` 是否启用。停止�
 
 ### Windows（计划任务）
 
-Windows 计划任务通过 `ltmesh-hidden.vbs` 隐藏启动 `ltmeshd.exe`，不会显示控制台窗口；任务在登录后持续运行。Windows GUI 总览显示并可修改本机节点名称。网络页允许删除主网络实例（`ltmesh-networks.ps1 remove-primary`）和其他实例。发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
+Windows 计划任务通过 `ltmesh-hidden.vbs` 隐藏启动 `ltmeshd.exe`，不会显示控制台窗口；任务使用 `--manage-auto-restart`，登录后核心会自动启动并自动连接网络，网络/控制面尚未就绪时每 3 秒自动重试。Windows GUI 总览显示并可修改本机节点名称。网络页允许删除主网络实例（`ltmesh-networks.ps1 remove-primary`）和其他实例。发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
 
 ```powershell
 # 添加并启动一个网络实例（config 里的 tun 名不要与其他实例重复）

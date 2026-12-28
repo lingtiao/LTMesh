@@ -57,7 +57,7 @@ if ($WintunDll -ne '') {
 }
 
 $taskName = 'ltmesh Management'
-$arguments = '--manage --manage-api-only --config "' + (Join-Path $ConfigDir 'config.json') + '" --identity "' + $identity + '" --manage-state-dir "' + $StateDir + '" --manage-addr 127.0.0.1:7781 --manage-log-file "' + (Join-Path $StateDir 'logs\ltmeshd.log') + '"'
+$arguments = '--manage --manage-api-only --manage-auto-restart --config "' + (Join-Path $ConfigDir 'config.json') + '" --identity "' + $identity + '" --manage-state-dir "' + $StateDir + '" --manage-addr 127.0.0.1:7781 --manage-log-file "' + (Join-Path $StateDir 'logs\ltmeshd.log') + '"'
 if (-not $NoStartupTask) {
     $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('"' + (Join-Path $InstallDir 'ltmesh-hidden.vbs') + '" ' + $arguments) -WorkingDirectory $InstallDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn
