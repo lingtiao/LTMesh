@@ -38,6 +38,9 @@ Copy-Item -Force (Join-Path $source 'uninstall.ps1') (Join-Path $InstallDir 'uni
 if (Test-Path (Join-Path $source 'ltmesh-networks.ps1')) {
     Copy-Item -Force (Join-Path $source 'ltmesh-networks.ps1') (Join-Path $InstallDir 'ltmesh-networks.ps1')
 }
+if (Test-Path (Join-Path $source 'ltmesh-hidden.vbs')) {
+    Copy-Item -Force (Join-Path $source 'ltmesh-hidden.vbs') (Join-Path $InstallDir 'ltmesh-hidden.vbs')
+}
 if (Test-Path (Join-Path $source 'config.example.json')) {
     Copy-Item -Force (Join-Path $source 'config.example.json') (Join-Path $ConfigDir 'config.example.json') -ErrorAction SilentlyContinue
 }
@@ -56,7 +59,7 @@ if ($WintunDll -ne '') {
 $taskName = 'ltmesh Management'
 $arguments = '--manage --manage-api-only --config "' + (Join-Path $ConfigDir 'config.json') + '" --identity "' + $identity + '" --manage-state-dir "' + $StateDir + '" --manage-addr 127.0.0.1:7781 --manage-log-file "' + (Join-Path $StateDir 'logs\ltmeshd.log') + '"'
 if (-not $NoStartupTask) {
-    $action = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'ltmeshd.exe') -Argument $arguments -WorkingDirectory $InstallDir
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('"' + (Join-Path $InstallDir 'ltmesh-hidden.vbs') + '" ' + $arguments) -WorkingDirectory $InstallDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn
     $taskPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
     $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)

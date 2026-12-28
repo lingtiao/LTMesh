@@ -179,7 +179,7 @@ ltmesh-networks remove net2
 
 ### Windows（计划任务）
 
-发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
+Windows 计划任务通过 `ltmesh-hidden.vbs` 隐藏启动 `ltmeshd.exe`，不会显示控制台窗口；任务在登录后持续运行。发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
 
 ```powershell
 # 添加并启动一个网络实例（config 里的 tun 名不要与其他实例重复）

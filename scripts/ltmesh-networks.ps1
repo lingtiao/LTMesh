@@ -114,7 +114,7 @@ function Cmd-Add {
 
     $arguments = '--manage --manage-api-only --config "' + (Join-Path $netDir "$Net.json") + '" --identity "' + $identity + '" --manage-state-dir "' + $stateDir + '" --manage-addr 127.0.0.1:' + $port + ' --manage-log-file "' + (Join-Path $stateDir 'logs\ltmeshd.log') + '"'
     if (-not $NoStartupTask) {
-        $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $InstallDir
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('"' + (Join-Path $InstallDir 'ltmesh-hidden.vbs') + '" ' + $arguments) -WorkingDirectory $InstallDir
         $trigger = New-ScheduledTaskTrigger -AtLogOn
         $taskPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
         $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)

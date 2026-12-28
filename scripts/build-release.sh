@@ -42,6 +42,7 @@ cp "$ROOT/packaging/linux/ltmesh.service" "$STAGE/linux/$LINUX_NAME/share/ltmesh
 cp "$ROOT/packaging/linux/ltmesh@.service" "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh@.service"
 cp "$ROOT/scripts/ltmesh-networks.sh" "$STAGE/linux/$LINUX_NAME/share/ltmesh/ltmesh-networks.sh"
 cp "$ROOT/packaging/windows/install.ps1" "$STAGE/windows/$WINDOWS_NAME/install.ps1"
+cp "$ROOT/packaging/windows/ltmesh-hidden.vbs" "$STAGE/windows/$WINDOWS_NAME/ltmesh-hidden.vbs"
 cp "$ROOT/packaging/windows/uninstall.ps1" "$STAGE/windows/$WINDOWS_NAME/uninstall.ps1"
 cp "$ROOT/scripts/ltmesh-networks.ps1" "$STAGE/windows/$WINDOWS_NAME/ltmesh-networks.ps1"
 chmod 0755 "$STAGE/linux/$LINUX_NAME/share/ltmesh/install.sh" \
