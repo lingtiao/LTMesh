@@ -1,6 +1,9 @@
 name: iOS TrollStore and enterprise build
+run-name: iOS 0.5.0 Build 9 · TrollStore · master 20ea500
 
 on:
+  push:
+    branches: ['ci/ios-0.5.0-9-20ea500']
   workflow_dispatch:
     inputs:
       signing_mode:
@@ -24,7 +27,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   ios:
@@ -88,7 +91,7 @@ jobs:
           VERSION: ${{ inputs.version }}
 
       - name: Build and ad-hoc sign TrollStore IPA
-        if: ${{ inputs.signing_mode == 'trollstore' }}
+        if: ${{ github.event_name == 'push' || inputs.signing_mode == 'trollstore' }}
         run: |
           set -euo pipefail
           xcodebuild \
@@ -217,7 +220,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ltmesh-${{ env.VERSION }}-ios-${{ inputs.signing_mode }}
+          name: ltmesh-${{ env.VERSION }}-ios-trollstore-build9
           path: |
             ${{ env.IPA_PATH }}
             ${{ env.IPA_PATH }}.sha256
@@ -225,7 +228,7 @@ jobs:
           retention-days: 7
 
       - name: Optional release
-        if: ${{ inputs.release_tag != '' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
