@@ -22,6 +22,13 @@ final class Dashboard {
         String summary = "虚拟 IP   " + (ip.isEmpty() ? "—" : ip) + "\n租约   " + (lease == null ? "—" :
                 lease.optString("network") + " · 剩余 " + Math.max(0, lease.optLong("remaining_seconds"))
                         + " / " + lease.optLong("ttl_seconds") + " 秒");
+        JSONArray members = lease == null ? null : lease.optJSONArray("members");
+        for (int i = 0; members != null && i < members.length(); i++) {
+            JSONObject member = members.optJSONObject(i);
+            if (member != null) {
+                summary += "\n成员   " + member.optString("name") + " · " + member.optString("virtual_ip");
+            }
+        }
         if (!LtmeshStatus.error.isEmpty() || "error".equals(state)) {
             summary += "\n请检查网络、授权和配置，或查看诊断日志。";
         }

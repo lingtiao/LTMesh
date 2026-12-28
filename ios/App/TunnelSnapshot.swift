@@ -2,9 +2,15 @@ import Foundation
 
 /// Only read display fields from PacketTunnel's status response, never configuration.
 struct TunnelSnapshot: Decodable {
+    struct Member: Decodable {
+        let name: String
+        let virtualIp: String
+    }
+
     struct Lease: Decodable {
         let network: String
         let remainingSeconds: Int
+        let members: [Member]?
     }
 
     struct Peer: Decodable {
@@ -31,7 +37,13 @@ struct TunnelSnapshot: Decodable {
         let lease = leaseObject.map { leaseObject in
             Lease(
                 network: leaseObject["network"] as? String ?? "",
-                remainingSeconds: intValue(leaseObject["remaining_seconds"])
+                remainingSeconds: intValue(leaseObject["remaining_seconds"]),
+                members: (leaseObject["members"] as? [[String: Any]])?.map { member in
+                    Member(
+                        name: member["name"] as? String ?? "",
+                        virtualIp: member["virtual_ip"] as? String ?? ""
+                    )
+                }
             )
         }
         let peerObjects = object["peers"] as? [[String: Any]]

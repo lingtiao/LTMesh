@@ -45,6 +45,19 @@ struct Dashboard: View {
             metric("虚拟 IP", snapshot?.virtualIp?.isEmpty == false ? snapshot?.virtualIp : nil)
             metric("控制面 / 租约", snapshot?.controlSummary)
             metric("对端 / 中继", snapshot?.peerSummary)
+            if let members = snapshot?.lease?.members, !members.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("网络成员").font(.footnote).foregroundColor(.secondary)
+                    ForEach(members, id: \.virtualIp) { member in
+                        HStack {
+                            Text(member.name.isEmpty ? "—" : member.name)
+                            Spacer()
+                            Text(member.virtualIp).font(.system(.footnote, design: .monospaced))
+                        }
+                        .font(.subheadline)
+                    }
+                }
+            }
             if let snapshot, !snapshot.state.isEmpty {
                 metric("核心", snapshot.state)
             } else if vpn.status == .connected {
