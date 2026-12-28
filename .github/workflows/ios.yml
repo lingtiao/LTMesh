@@ -44,6 +44,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
+      - name: Check tunnel startup diagnostics
+        run: |
+          xcrun swiftc -parse-as-library ios/Shared/TunnelReport.swift ios/Tests/TunnelReportTests.swift -o "$RUNNER_TEMP/tunnel-report-tests"
+          "$RUNNER_TEMP/tunnel-report-tests"
+
       - name: Install Go iOS c-archive
         env:
           CGO_ENABLED: "1"

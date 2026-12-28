@@ -17,6 +17,10 @@ final class VPNController: ObservableObject {
     static let providerBundleID = "top.lt12138.ltmesh.tunnel"
     @Published var status: NEVPNStatus = .disconnected
     @Published var manager: NETunnelProviderManager?
+    @Published private(set) var disconnectError = ""
+    private(set) var attemptID: UUID?
+    private var pendingStart: ((Error?) -> Void)?
+    private var stopping = false
     private var statusObserver: NSObjectProtocol?
 
     init() {
@@ -32,7 +36,7 @@ final class VPNController: ObservableObject {
     func loadManager() {
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.attemptID == nil else { return }
                 if let manager = managers?.first(where: {
                     ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.providerBundleID
                 }) {
@@ -53,12 +57,50 @@ final class VPNController: ObservableObject {
             object: manager.connection,
             queue: .main
         ) { [weak self, weak manager] _ in
-            guard let self, let manager else { return }
-            self.status = manager.connection.status
+            guard let self, let manager, self.manager === manager else { return }
+            self.updateStatus(manager.connection)
+        }
+    }
+
+    private func finishStart(_ error: Error?) {
+        let completion = pendingStart
+        pendingStart = nil
+        completion?(error)
+    }
+
+    private func updateStatus(_ connection: NEVPNConnection, checkIdle: Bool = false) {
+        let previous = status
+        status = connection.status
+        switch status {
+        case .connected:
+            disconnectError = ""
+            finishStart(nil)
+        case .disconnected, .invalid:
+            // Saving a profile can itself generate idle notifications. Only treat
+            // a transition back to idle (or a confirmed idle start) as failure.
+            guard checkIdle || (previous != .disconnected && previous != .invalid) else { return }
+            guard !stopping else { stopping = false; return }
+            let attempt = attemptID
+            finishStart(CoreError.message("隧道未能建立，请查看启动日志"))
+            if #available(iOS 16.0, *) {
+                connection.fetchLastDisconnectError { [weak self] error in
+                    guard let error else { return }
+                    DispatchQueue.main.async {
+                        guard let self, self.attemptID == attempt,
+                              self.status == .disconnected || self.status == .invalid else { return }
+                        self.disconnectError = TunnelReport.systemReason(error)
+                    }
+                }
+            }
+        default: break
         }
     }
 
     func connect(configJSON: String, completion: @escaping (Error?) -> Void) {
+        let attempt = UUID()
+        attemptID = attempt
+        stopping = false
+        disconnectError = ""
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
             if let error {
                 completion(error)
@@ -93,13 +135,25 @@ final class VPNController: ObservableObject {
                         return
                     }
                     DispatchQueue.main.async {
-                        self?.attach(manager)
-                    }
-                    do {
-                        try manager.connection.startVPNTunnel()
-                        completion(nil)
-                    } catch {
-                        completion(error)
+                        guard let self, self.attemptID == attempt else { return }
+                        self.attach(manager)
+                        guard let session = manager.connection as? NETunnelProviderSession else {
+                            completion(CoreError.message("无法打开 LTMesh 隧道会话，请检查系统 VPN 配置"))
+                            return
+                        }
+                        self.pendingStart = completion
+                        do {
+                            try session.startTunnel(options: [TunnelReport.attemptKey: attempt.uuidString])
+                            // startTunnel only submits a request. A fast failure
+                            // may even coalesce both status notifications into idle.
+                            self.updateStatus(manager.connection)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                                guard let self, self.attemptID == attempt, self.pendingStart != nil else { return }
+                                self.updateStatus(manager.connection, checkIdle: true)
+                            }
+                        } catch {
+                            self.finishStart(error)
+                        }
                     }
                 }
             }
@@ -107,6 +161,8 @@ final class VPNController: ObservableObject {
     }
 
     func disconnect() {
+        stopping = true
+        finishStart(CancellationError())
         manager?.connection.stopVPNTunnel()
     }
 
@@ -160,6 +216,8 @@ struct ContentView: View {
     @State private var publicKey = ""
     @State private var message = ""
     @State private var logs = ""
+    @State private var report: TunnelReport?
+    @State private var startFailure = ""
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var snapshot: TunnelSnapshot?
@@ -175,12 +233,35 @@ struct ContentView: View {
         !starting && (vpn.status == .disconnected || vpn.status == .invalid)
     }
 
+    private var failureSummary: String {
+        guard canImport else { return "" }
+        if !startFailure.isEmpty {
+            if let failure = report?.failure { return "VPN 启动失败：\(failure)" }
+            if !vpn.disconnectError.isEmpty { return "VPN 启动失败：\(vpn.disconnectError)" }
+            return startFailure
+        }
+        return vpn.disconnectError.isEmpty ? "" : "VPN 已断开：\(vpn.disconnectError)"
+    }
+
+    private var diagnosticText: String {
+        var parts = [startFailure, report?.lines.joined(separator: "\n") ?? "",
+                     vpn.disconnectError, logs].filter { !$0.isEmpty }
+        if canImport && report == nil && logs.isEmpty && !startFailure.isEmpty {
+            parts.append(appGroupAvailable ? "未收到本次扩展启动记录，请检查系统 VPN 配置及扩展是否正常加载。"
+                                              : "App Group 不可用，断开后无法读取扩展日志。")
+        }
+        return parts.isEmpty ? "暂无日志" : parts.joined(separator: "\n")
+    }
+
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Dashboard(vpn: vpn, snapshot: snapshot, starting: starting,
                               refresh: refreshExtension, connect: connect)
+                    if !failureSummary.isEmpty {
+                        Text(failureSummary).font(.callout).foregroundColor(.red).textSelection(.enabled)
+                    }
                     networkCard
                     if !message.isEmpty {
                         Text(message).font(.callout).foregroundColor(.secondary)
@@ -200,10 +281,10 @@ struct ContentView: View {
             .navigationTitle("LTMesh")
             .onAppear { prepare() }
             .onOpenURL { url in importInviteLink(url.absoluteString) }
-            .onChange(of: vpn.status) { _ in
-                message = ""
-                logs = ""
+            .onChange(of: vpn.status) { status in
                 refreshExtension()
+                if status == .connected { startFailure = "" }
+                if status == .disconnected || status == .invalid { refreshLogs() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     if vpn.status == .connected { refreshExtension() }
                 }
@@ -234,7 +315,7 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .disabled(vpn.status != .disconnected && vpn.status != .invalid)
+                .disabled(!canImport)
                 if vpn.status == .connected {
                     Text("切换网络前请先断开当前 VPN；同一时间只运行一个网络。")
                         .font(.footnote).foregroundColor(.secondary)
@@ -255,7 +336,7 @@ struct ContentView: View {
                 Label("添加网络", systemImage: "plus.circle")
             }
             .buttonStyle(.bordered)
-            .disabled(vpn.status != .disconnected && vpn.status != .invalid)
+            .disabled(!canImport)
             Text("数字码由控制面管理后台生成；添加后可在此切换网络。")
                 .font(.footnote).foregroundColor(.secondary)
         }
@@ -326,9 +407,8 @@ struct ContentView: View {
             Divider()
             DisclosureGroup("日志") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Button { refreshLogs() } label: { Label("刷新扩展日志", systemImage: "arrow.clockwise") }
-                        .disabled(vpn.status != .connected)
-                    Text(logs.isEmpty ? "暂无日志" : logs)
+                    Button { refreshLogs() } label: { Label("刷新启动和扩展日志", systemImage: "arrow.clockwise") }
+                    Text(diagnosticText)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }.padding(.top, 8)
@@ -595,6 +675,7 @@ struct ContentView: View {
         message = "正在查询数字码…"
         URLSession.shared.dataTask(with: url) { data, response, error in
             DispatchQueue.main.async {
+                guard canImport else { return }
                 if let error {
                     message = "数字码查询失败：\(error.localizedDescription)"
                     return
@@ -673,24 +754,34 @@ struct ContentView: View {
     }
 
     private func connect() {
+        guard canImport else { return }
+        startFailure = ""
+        report = nil
+        logs = ""
         do {
             let config = try buildConfig()
             try core.saveConfig(config)
-            message = "正在配置 VPN…"
+            message = "正在启动 VPN…"
             starting = true
             vpn.connect(configJSON: config) { error in
                 DispatchQueue.main.async {
                     starting = false
+                    message = ""
                     if let error {
-                        message = "VPN 启动失败：\(error.localizedDescription)"
-                    } else {
-                        message = ""
-                        clearInviteAfterConnect()
+                        guard !(error is CancellationError) else { return }
+                        startFailure = "VPN 启动失败：\(error.localizedDescription)"
+                        refreshLogs()
+                    } else if vpn.status == .connected {
+                        if inviteConfig == config { clearInviteAfterConnect() }
+                    } else if vpn.status == .disconnected || vpn.status == .invalid {
+                        startFailure = "VPN 建立后立即断开，请查看启动日志"
+                        refreshLogs()
                     }
                 }
             }
         } catch {
             message = error.localizedDescription
+            logs = "启动前校验或保存配置失败，尚未调用隧道扩展。"
         }
     }
 
@@ -745,16 +836,21 @@ struct ContentView: View {
     }
 
     private func refreshLogs() {
-        if let path = sharedFile(SharedStorage.logsFileName),
-           let data = try? Data(contentsOf: path) {
-            let text = parseLogs(data)
-            if vpn.status == .connected { logs = text }
+        let attempt = vpn.attemptID
+        report = sharedFile(TunnelReport.fileName).flatMap { TunnelReport.read(from: $0, matching: attempt) }
+        let expected = attempt ?? report?.id
+        if let path = sharedFile(SharedStorage.logsFileName), let data = try? Data(contentsOf: path),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           expected == nil || (object[TunnelReport.attemptKey] as? String) == expected?.uuidString {
+            logs = parseLogs(data)
             return
         }
+        guard vpn.status == .connected else { return }
         vpn.sendProviderMessage("logs") { data in
             let text = parseLogs(data)
             DispatchQueue.main.async {
-                if vpn.status == .connected { logs = text }
+                guard vpn.attemptID == attempt, vpn.status == .connected else { return }
+                logs = text
             }
         }
     }

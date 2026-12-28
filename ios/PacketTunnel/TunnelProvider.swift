@@ -14,8 +14,52 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var swiftFD: Int32 = -1
     private var packetsToCoreDrops: UInt64 = 0
     private var packetsToTunnelDrops: UInt64 = 0
+    private var report = TunnelReport(id: UUID())
+    private var startingID: UUID?
+
+    private func isStarting(_ id: UUID) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return startingID == id
+    }
+
+    private func record(_ event: String, failed: Bool = false) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        report.record(event, failed: failed)
+        NSLog("ltmesh: %@", event)
+        guard let base = SharedStorage.appGroupBase() else { return }
+        let url = base.appendingPathComponent(TunnelReport.fileName)
+        do {
+            try JSONEncoder().encode(report).write(to: url, options: .atomic)
+            SharedStorage.secureFile(url.path)
+        } catch {
+            NSLog("ltmesh: cannot write tunnel startup report")
+        }
+    }
+
+    private func failStart(_ stage: String, _ error: Error, _ completion: (Error?) -> Void) {
+        let reason: String
+        if case CoreError.message(let text) = error {
+            reason = TunnelReport.coreReason(text)
+        } else {
+            reason = TunnelReport.systemReason(error)
+        }
+        let message = "\(stage)失败：\(reason)"
+        record(message, failed: true)
+        cleanupAfterFailure()
+        completion(NSError(domain: TunnelReport.errorDomain, code: 1,
+                           userInfo: [NSLocalizedDescriptionKey: message]))
+    }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        let attempt = options?[TunnelReport.attemptKey] as? String
+        let id = attempt.flatMap { UUID(uuidString: $0) } ?? UUID()
+        stateLock.lock()
+        startingID = id
+        report = TunnelReport(id: id)
+        stateLock.unlock()
+        record("扩展已启动，正在读取配置")
         let provider = protocolConfiguration as? NETunnelProviderProtocol
         let providerConfig = provider?.providerConfiguration?[SharedStorage.providerConfigKey] as? String
 
@@ -25,7 +69,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             storage = try SharedStorage.configPath()
             identity = try SharedStorage.identityPath()
         } catch {
-            completionHandler(error)
+            failStart("打开存储", error, completionHandler)
             return
         }
         if !storage.appGroupAvailable || !identity.appGroupAvailable {
@@ -46,45 +90,58 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         guard !configJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            completionHandler(CoreError.message("no configuration; save one in the app"))
+            failStart("读取配置", CoreError.message("no configuration"), completionHandler)
             return
         }
 
         let nodeName = (try? JSONSerialization.jsonObject(with: Data(configJSON.utf8)) as? [String: Any])?["name"] as? String ?? "ios-client"
+        record("正在初始化身份和核心")
         do {
             _ = try core.initialize(configPath: storage.path, identityPath: identity.path, name: nodeName)
         } catch {
-            completionHandler(error)
+            failStart("初始化身份和核心", error, completionHandler)
             return
         }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
+        let config = configJSON
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard self.isStarting(id) else { return completionHandler(CancellationError()) }
+            let effective: String
+            self.record("正在解析配置并获取控制面租约（静态模式跳过租约）")
             do {
-                let effective = try self.core.controlAcquireConfig(configJSON)
+                effective = try self.core.controlAcquireConfig(config)
+            } catch {
+                guard self.isStarting(id) else { return completionHandler(CancellationError()) }
+                self.failStart("获取有效配置", error, completionHandler)
+                return
+            }
+            guard self.isStarting(id) else { return completionHandler(CancellationError()) }
+            self.record("正在准备虚拟地址和路由")
+            do {
                 let vpn = try self.core.prepareVPN(effective)
                 let settings = try self.makeSettings(vpn)
                 DispatchQueue.main.async {
+                    guard self.isStarting(id) else { return completionHandler(CancellationError()) }
+                    self.record("正在应用 iOS 网络设置")
                     self.setTunnelNetworkSettings(settings) { error in
+                        guard self.isStarting(id) else { return completionHandler(CancellationError()) }
                         if let error {
-                            self.cleanupAfterFailure()
-                            completionHandler(error)
+                            self.failStart("应用 iOS 网络设置", error, completionHandler)
                             return
                         }
                         do {
+                            self.record("正在启动分组通道")
                             try self.startPacketBridge(effective: effective)
+                            self.record("分组通道已启动")
                             completionHandler(nil)
                         } catch {
-                            self.cleanupAfterFailure()
-                            completionHandler(error)
+                            self.failStart("启动分组通道", error, completionHandler)
                         }
                     }
                 }
             } catch {
-                DispatchQueue.main.async {
-                    self.cleanupAfterFailure()
-                    completionHandler(error)
-                }
+                guard self.isStarting(id) else { return completionHandler(CancellationError()) }
+                self.failStart("准备虚拟地址和路由", error, completionHandler)
             }
         }
     }
@@ -96,7 +153,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             throw CoreError.message("invalid prepareVPN result")
         }
         let mtu = mtuValue.intValue
-        if !virtualIP.isEmpty && virtualIP == "0.0.0.0" {
+        if virtualIP.isEmpty || virtualIP == "0.0.0.0" {
             throw CoreError.message("invalid local virtual IP")
         }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.0.0.1")
@@ -157,8 +214,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             try core.startWithFD(effective, fd: fds[1])
         } catch {
+            // The Go entry point consumes fds[1] even on failure.
             close(fds[0])
-            close(fds[1])
             self.swiftFD = -1
             throw error
         }
@@ -186,12 +243,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func publishState() {
         guard let base = try? SharedStorage.base() else { return }
+        stateLock.lock()
+        let attempt = report.id.uuidString
+        stateLock.unlock()
         if let status = try? core.status(),
            let data = try? JSONSerialization.data(withJSONObject: status) {
             writeShared(base.url.appendingPathComponent(SharedStorage.statusFileName), data)
         }
         if let entries = try? core.logs(limit: 120),
-           let data = try? JSONSerialization.data(withJSONObject: ["entries": entries]) {
+           let data = try? JSONSerialization.data(withJSONObject: ["entries": entries, TunnelReport.attemptKey: attempt]) {
             writeShared(base.url.appendingPathComponent(SharedStorage.logsFileName), data)
         }
         if isRunning, (try? core.restartRequested()) == true {
@@ -341,6 +401,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        stateLock.lock()
+        startingID = nil
+        stateLock.unlock()
+        record("隧道停止，iOS 原因码：\(reason.rawValue)")
         stopPacketBridge()
         completionHandler()
     }

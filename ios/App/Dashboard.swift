@@ -72,7 +72,7 @@ struct Dashboard: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(canStop ? Color.red : Color.blue)
-            .disabled(starting || vpn.status == .disconnecting)
+            .disabled((starting && !canStop) || vpn.status == .disconnecting)
             .alert("断开 VPN？", isPresented: $confirmDisconnect) {
                 Button("断开", role: .destructive) { if canStop { vpn.disconnect() } }
                 Button("取消", role: .cancel) {}
