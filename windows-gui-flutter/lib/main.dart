@@ -129,7 +129,9 @@ String nextTunName(List<Instance> all) {
 }
 
 class ApiClient {
-  ApiClient(this.instance);
+  ApiClient(this.instance) {
+    _client.findProxy = (_) => 'DIRECT';
+  }
   final Instance instance;
   final HttpClient _client = HttpClient();
 
@@ -172,6 +174,7 @@ class ApiClient {
       base = base.substring(0, base.length - 1);
     }
     final client = HttpClient();
+    client.findProxy = (_) => 'DIRECT';
     try {
       final request = await client.getUrl(Uri.parse('$base/api/join-codes/$code'));
       request.headers.set('Accept', 'application/json');
