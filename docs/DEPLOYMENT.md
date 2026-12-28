@@ -216,3 +216,9 @@ ssh -N -L 17781:127.0.0.1:7781 root@router
 - OpenWrt 网关由 OpenWrt build tag 的 nftables 后端实现，经 fw4 UCI include 插入真实 `forward`/`srcnat` 链头；只匹配授权 peer、显式 LAN CIDR、`lan_interface` 和本进程 TUN，不处理 WAN/默认路由，不修改用户规则。桌面 Linux 继续使用 iptables 后端。
 - 升级/卸载由 opkg/apk 管理；用户 config/identity/token 不与包文件重名，升级/卸载保留；包移除 hook 和服务 wrapper 负责清理 UCI include/fw4/TUN/`ip_forward`。25.12 包未签名，必须 `--allow-untrusted` 或由管理员签名/建立信任。
 - 24.10/25.12 x86_64 已在真实 OpenWrt VM 验证（安装/升级重装/卸载、procd、fw4 reload、真 LAN 转发/ACL/NAT、重启/崩溃清理和管理 API）。arm64/armv7 只做 Go 交叉编译验证，未生成/实测该架构 SDK/VM 包；不提供 OpenWrt 服务端包或 LuCI 页面。
+
+## 开机自启检查
+
+- Linux：`systemctl is-enabled ltmesh`；未启用时执行 `sudo systemctl enable --now ltmesh`。多网络用 `systemd` 模板：`sudo systemctl enable --now ltmesh@net2`。
+- OpenWrt：`/etc/init.d/ltmesh enable`；检查 `/etc/rc.d/S95ltmesh`、`/etc/init.d/ltmesh status` 和 `logread -f`。也可在 LuCI 的 System → Startup 中检查。
+- Windows：Flutter GUI 的“设置 → 开机自启动 LTMesh GUI”会创建当前用户 Startup 快捷方式，通过 `wscript.exe` 启动 GUI；GUI manifest 要求管理员权限，登录时会弹出 UAC。后台核心的管理计划任务是独立的登录任务。

@@ -107,6 +107,27 @@ systemctl status ltmesh
 systemctl restart ltmesh
 ```
 
+开机自启说明：Linux 安装脚本默认执行 `systemctl enable ltmesh.service`。可显式检查或启用：
+
+```sh
+sudo systemctl enable --now ltmesh.service
+systemctl is-enabled ltmesh.service
+```
+
+多网络实例使用模板单元，每个实例单独开机自启：
+
+```sh
+sudo systemctl enable --now 'ltmesh@net2.service'
+systemctl is-enabled 'ltmesh@net2.service'
+```
+
+排查服务是否自启：
+
+```sh
+systemctl list-unit-files | grep ltmesh
+journalctl -u ltmesh -b
+```
+
 ## 4.1 端口访问边界
 
 默认情况下，组网内的授权 peer 可以直接访问本机所有 TCP/UDP 端口，不需要逐端口发布服务。需要恢复显式端口白名单时，在节点配置中写：
@@ -178,6 +199,29 @@ ltmesh-networks remove net2
 - 单个实例单元：`systemctl status ltmesh@net2`、`journalctl -u ltmesh@net2`
 - 每个实例的 config 里必须使用不同的 `tun` 名称（例如 `ltmesh0`/`ltmesh1`），否则内核 TUN 设备冲突
 - 单实例的 `ltmesh.service` 与 `/etc/ltmesh/config.json` 不受多网络脚本影响
+
+### OpenWrt 开机自启
+
+OpenWrt 包提供 procd 服务 `/etc/init.d/ltmesh`，安装后检查或显式启用：
+
+```sh
+/etc/init.d/ltmesh enable
+/etc/init.d/ltmesh start
+/etc/init.d/ltmesh status
+ls -l /etc/rc.d/S95ltmesh
+```
+
+重启路由器后由 procd 自动拉起；查看日志：
+
+```sh
+logread -f | grep ltmesh
+```
+
+LuCI 中也可在 **System → Startup** 查看 `ltmesh` 是否启用。停止只影响当前运行，不会撤销开机自启；要关闭开机自启：
+
+```sh
+/etc/init.d/ltmesh disable
+```
 
 ### Windows（计划任务）
 

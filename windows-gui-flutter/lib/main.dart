@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
@@ -229,6 +230,7 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
   List<Map<String, dynamic>> logs = [];
   bool busy = false;
   bool closeToTray = true;
+  bool startupWithWindows = false;
   bool trayReady = false;
   bool quitting = false;
   Timer? timer;
@@ -242,6 +244,7 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
     trayManager.addListener(this);
     windowManager.setPreventClose(true);
     _initTray();
+    _ensureStartupScript();
     _loadPrefs();
     refresh();
     timer = Timer.periodic(const Duration(seconds: 5), (_) => refresh(silent: true));
@@ -255,10 +258,56 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
     super.dispose();
   }
 
+  Future<void> _ensureStartupScript() async {
+    final vbs = '${File(Platform.resolvedExecutable).parent.path}\\ltmesh-startup.vbs';
+    if (File(vbs).existsSync()) return;
+    try {
+      final data = await rootBundle.load('assets/ltmesh-startup.vbs');
+      File(vbs).writeAsBytesSync(data.buffer.asUint8List());
+    } catch (e) {
+      if (mounted) setState(() => error = '无法准备开机自启脚本：$e');
+    }
+  }
+
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    setState(() => closeToTray = prefs.getBool('close_to_tray') ?? true);
+    setState(() {
+      closeToTray = prefs.getBool('close_to_tray') ?? true;
+      startupWithWindows = prefs.getBool('startup_with_windows') ?? false;
+    });
+  }
+
+  Future<bool> _isAdmin() async {
+    final result = await Process.run('powershell.exe', [
+      '-NoProfile', '-Command',
+      '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+    ], runInShell: false);
+    return result.stdout.toString().trim().toLowerCase() == 'true';
+  }
+
+  Future<void> _setStartupWithWindows(bool enabled) async {
+    if (Platform.isWindows && !await _isAdmin()) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('需要以管理员身份启动 LTMesh 才能设置开机自启')));
+      return;
+    }
+    final exe = Platform.resolvedExecutable;
+    final vbs = '${File(exe).parent.path}\\ltmesh-startup.vbs';
+    final appData = Platform.environment['APPDATA'] ?? '';
+    final shortcut = '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\LTMesh.lnk';
+    final shortcutQ = shortcut.replaceAll("'", "''");
+    final ps = enabled
+        ? "\$ws = New-Object -ComObject WScript.Shell; \$s = \$ws.CreateShortcut('$shortcutQ'); \$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'; \$s.Arguments = '\"$vbs\"'; \$s.WorkingDirectory = '${File(exe).parent.path}'; \$s.IconLocation = '$exe,0'; \$s.Save(); Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'LTMeshGui' -ErrorAction SilentlyContinue"
+        : "Remove-Item -Force -ErrorAction SilentlyContinue '$shortcutQ'; Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'LTMeshGui' -ErrorAction SilentlyContinue";
+    final result = await Process.run('powershell.exe', ['-NoProfile', '-Command', ps], runInShell: false);
+    if (result.exitCode != 0) {
+      if (mounted) setState(() => error = (enabled ? '设置开机自启失败：' : '取消开机自启失败：') + result.stderr.toString());
+      return;
+    }
+    setState(() => startupWithWindows = enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('startup_with_windows', enabled);
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(enabled ? '已设置开机自启（管理员启动）' : '已取消开机自启')));
   }
 
   Future<void> _initTray() async {
@@ -976,6 +1025,27 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
         _settingRow('配置文件', instance.configPath),
         _settingRow('状态目录', instance.stateDir),
         _settingRow('Wintun DLL', '${programData()}\\ltmesh\\wintun.dll'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('开机自启动 LTMesh GUI', style: TextStyle(color: textColor, fontSize: 13, fontWeight: FontWeight.w600)),
+          subtitle: const Text('登录 Windows 后自动以管理员权限启动图形界面（UAC 可能需要确认）。', style: TextStyle(color: mutedColor, fontSize: 11)),
+          value: startupWithWindows,
+          activeThumbColor: accent,
+          onChanged: busy ? null : (value) => _setStartupWithWindows(value),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('关闭窗口时最小化到托盘', style: TextStyle(color: textColor, fontSize: 13, fontWeight: FontWeight.w600)),
+          subtitle: const Text('关闭主窗口后继续后台运行；从托盘菜单“退出 LTMesh”才真正退出。', style: TextStyle(color: mutedColor, fontSize: 11)),
+          value: closeToTray,
+          activeThumbColor: accent,
+          onChanged: (value) async {
+            setState(() => closeToTray = value);
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool('close_to_tray', value);
+          },
+        ),
       ])),
       const SizedBox(height: 18),
       _card(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

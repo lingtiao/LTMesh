@@ -58,3 +58,7 @@ Start-ScheduledTask -TaskName 'ltmesh Management (<net>)'  # per-network instanc
   management API `127.0.0.1:7781`
 - Extra networks: `C:\ProgramData\ltmesh\networks\<net>\<net>.json` and
   `<net>.port`, state `C:\ProgramData\ltmesh\networks-state\<net>\`
+
+## 开机自启
+
+设置页的「开机自启动 LTMesh GUI」会创建当前用户 Startup 快捷方式，使用 `wscript.exe` 和随程序安装的 `ltmesh-startup.vbs` 启动 GUI。GUI manifest 要求管理员权限，Windows 登录时会弹出 UAC。
