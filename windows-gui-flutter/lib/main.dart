@@ -293,7 +293,10 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
     }
     final exe = Platform.resolvedExecutable;
     final appData = Platform.environment['APPDATA'] ?? '';
-    final startupDir = '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup';
+    final fallback = Platform.environment['USERPROFILE'] ?? '';
+    final startupDir = appData.isNotEmpty
+        ? '$appData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'
+        : '$fallback\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup';
     final startupFile = File('$startupDir\\ltmesh-autostart.vbs');
     final legacyShortcut = File('$startupDir\\LTMesh.lnk');
     try {
