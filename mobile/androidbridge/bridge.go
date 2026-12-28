@@ -517,7 +517,7 @@ func (e *Engine) start(configJSON string, fd int, existed bool) error {
 			_ = dev.Close()
 			return
 		}
-		restart := e.restartRequested && e.ctrl != nil && ctx.Err() == nil
+		restart := e.restartRequested && e.ctrl != nil
 		if restart {
 			e.state = StateConnecting
 			e.mu.Unlock()
