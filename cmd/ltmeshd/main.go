@@ -66,7 +66,20 @@ func main() {
 	}
 }
 
+var errControlMembershipChanged = errors.New("control membership changed")
+
 func runControlMode(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string, report func(manage.CoreStatus)) error {
+	for {
+		err := runControlModeOnce(ctx, cfg, id, wintunDLL, report)
+		if errors.Is(err, errControlMembershipChanged) {
+			log.Printf("control membership changed; reloading peer list")
+			continue
+		}
+		return err
+	}
+}
+
+func runControlModeOnce(ctx context.Context, cfg *config.Config, id *identity.Identity, wintunDLL string, report func(manage.CoreStatus)) error {
 	serverKey, err := identity.ParsePublicKey(cfg.ControlKey)
 	if err != nil {
 		return fmt.Errorf("parse control_key: %w", err)
@@ -216,8 +229,8 @@ func renewControlLoop(ctx context.Context, ctrl *control.Client, network string,
 			return fmt.Errorf("control lease changed virtual IP from %s to %s", lease.VirtualIP, nextLease.VirtualIP)
 		}
 		if !control.MembersEqual(members, nextMembers) {
-			log.Printf("control membership changed; peer list update takes effect on restart")
-			members = nextMembers
+			log.Printf("control membership changed; reloading core peer list")
+			return errControlMembershipChanged
 		}
 		lease = nextLease
 		if hub != nil {
