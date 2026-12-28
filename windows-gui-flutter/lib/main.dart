@@ -402,6 +402,51 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
     }
   }
 
+  Future<void> editPreferredIP() async {
+    final instance = selected;
+    if (instance == null || busy) return;
+    final current = (status?['node']?['virtual_ip'] ?? '').toString();
+    final controller = TextEditingController(text: current);
+    final ip = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        title: const Text('设置固定 IP', style: TextStyle(color: textColor)),
+        content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: '首选虚拟 IP', hintText: '10.242.0.10')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ip == null || ip.isEmpty || ip == current) return;
+    final parts = ip.split('.');
+    final valid = parts.length == 4 && parts.every((part) {
+      final n = int.tryParse(part);
+      return n != null && n >= 0 && n <= 255 && part == '$n';
+    });
+    if (!valid) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入有效的 IPv4 地址')));
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final view = await ApiClient(instance).config();
+      final cfg = Map<String, dynamic>.from((view['config'] as Map?) ?? {});
+      cfg['preferred_virtual_ip'] = ip;
+      cfg.remove('virtual_ip');
+      await ApiClient(instance).updateConfig(cfg);
+      final running = ((status?['core'] as Map?)?['running'] == true);
+      if (running) await ApiClient(instance).coreAction('restart');
+      await refresh();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('固定 IP 已设置，控制面将按该地址分配')));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> editLocalName() async {
     final instance = selected;
     if (instance == null || busy) return;
@@ -859,6 +904,7 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
               Text('本机：${(node['name'] ?? '—')}', style: const TextStyle(color: mutedColor, fontSize: 11)),
               const SizedBox(width: 4),
               IconButton(onPressed: busy ? null : editLocalName, padding: EdgeInsets.zero, constraints: const BoxConstraints(), icon: const Icon(Icons.edit_outlined, color: mutedColor, size: 15), tooltip: '修改本机名称'),
+              IconButton(onPressed: busy ? null : editPreferredIP, padding: EdgeInsets.zero, constraints: const BoxConstraints(), icon: const Icon(Icons.lock_outline, color: mutedColor, size: 15), tooltip: '设置固定 IP'),
             ]),
           ]),
         ]),
@@ -1032,6 +1078,10 @@ class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener
         const Text('本机管理', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w800)),
         const SizedBox(height: 18),
         _settingRow('本机名称', ((status?['node']?['name'] ?? '—').toString())),
+        _settingRow('固定 IP', ((status?['node']?['virtual_ip'] ?? '—').toString())),
+        Row(children: [
+          Expanded(child: OutlinedButton.icon(onPressed: busy ? null : editPreferredIP, icon: const Icon(Icons.lock_outline, size: 16), label: const Text('设置固定 IP'))),
+        ]),
         _settingRow('管理 API', 'http://127.0.0.1:${instance.port}/'),
         _settingRow('管理 token', instance.tokenPath),
         _settingRow('配置文件', instance.configPath),
