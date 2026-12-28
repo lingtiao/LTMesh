@@ -69,8 +69,10 @@ class Instance {
     required this.tokenPath,
     required this.configPath,
     required this.stateDir,
+    required this.isPrimary,
   });
   final String name;
+  final bool isPrimary;
   final String port;
   final String tokenPath;
   final String configPath;
@@ -86,13 +88,16 @@ String programFiles() => Platform.environment['ProgramFiles'] ?? r'C:\Program Fi
 List<Instance> loadInstances() {
   final result = <Instance>[];
   final primary = '${programData()}\\ltmesh';
-  result.add(Instance(
-    name: '主网络',
-    port: '7781',
-    tokenPath: '$primary\\state\\management.token',
-    configPath: '$primary\\config.json',
-    stateDir: '$primary\\state',
-  ));
+  if (File('$primary\\config.json').existsSync() || File('$primary\\state\\management.token').existsSync()) {
+    result.add(Instance(
+      name: '主网络',
+      port: '7781',
+      tokenPath: '$primary\\state\\management.token',
+      configPath: '$primary\\config.json',
+      stateDir: '$primary\\state',
+      isPrimary: true,
+    ));
+  }
   final networks = Directory('$primary\\networks');
   if (networks.existsSync()) {
     for (final dir in networks.listSync().whereType<Directory>()) {
@@ -105,6 +110,7 @@ List<Instance> loadInstances() {
         tokenPath: '$primary\\networks-state\\$name\\management.token',
         configPath: '${dir.path}\\$name.json',
         stateDir: '$primary\\networks-state\\$name',
+        isPrimary: false,
       ));
     }
   }
@@ -165,6 +171,8 @@ class ApiClient {
   Future<Map<String, dynamic>> logs() => _request('GET', '/api/logs?level=all&limit=200');
   Future<void> coreAction(String action) => _request('POST', '/api/core/$action', confirm: action != 'start');
   Future<Map<String, dynamic>> config() => _request('GET', '/api/config');
+  Future<Map<String, dynamic>> updateConfig(Map<String, dynamic> config) =>
+      _request('PUT', '/api/config', body: jsonEncode(config));
 
   static Future<Map<String, dynamic>> fetchCode(String server, String code) async {
     var base = server.trim();
@@ -243,6 +251,88 @@ class _ShellPageState extends State<ShellPage> {
       setState(() => logs = entries.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList());
     } catch (e) {
       if (mounted) setState(() => logs = []);
+    }
+  }
+
+  Future<void> editLocalName() async {
+    final instance = selected;
+    if (instance == null || busy) return;
+    final current = (status?['node']?['name'] ?? '').toString();
+    final controller = TextEditingController(text: current);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        title: const Text('修改本机名称', style: TextStyle(color: textColor)),
+        content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: '本机名称', hintText: '例如 windows-BHF')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || name == current) return;
+    if (!RegExp(r'^[A-Za-z0-9_.-]+$').hasMatch(name)) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('名称只能包含字母、数字、点、下划线和短横线')));
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final view = await ApiClient(instance).config();
+      final cfg = Map<String, dynamic>.from((view['config'] as Map?) ?? {});
+      cfg['name'] = name;
+      await ApiClient(instance).updateConfig(cfg);
+      final running = ((status?['core'] as Map?)?['running'] == true);
+      if (running) await ApiClient(instance).coreAction('restart');
+      await refresh();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机名称已修改')));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> deleteNetwork(Instance instance) async {
+    if (busy) return;
+    final primary = instance.isPrimary;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        title: const Text('删除网络实例？', style: TextStyle(color: textColor)),
+        content: Text(primary
+            ? '将停止并删除主网络实例的配置、身份、状态和计划任务。图形界面本身会保留，其他网络实例不受影响。此操作不可恢复。'
+            : '将停止并删除 ${instance.name} 的配置、身份、状态和计划任务。此操作不可恢复。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: red), onPressed: () => Navigator.pop(ctx, true), child: const Text('确认删除')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => busy = true);
+    try {
+      final script = '${programFiles()}\\ltmesh\\ltmesh-networks.ps1';
+      final args = primary ? ['remove-primary'] : ['remove', instance.name];
+      final process = await Process.run('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args,
+      ], runInShell: false);
+      if (process.exitCode != 0) throw Exception('删除失败：\n${process.stdout}\n${process.stderr}');
+      if (!mounted) return;
+      final next = loadInstances();
+      setState(() {
+        instances = next;
+        selected = next.isNotEmpty ? next.first : null;
+        status = null;
+        logs = [];
+      });
+      await refresh();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('网络实例已删除')));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -614,7 +704,15 @@ class _ShellPageState extends State<ShellPage> {
             const SizedBox(height: 4),
             Text(connected ? '控制面已连接 · ${control['network'] ?? ''}' : (control['enabled'] == true ? '控制面未连接' : '控制面未启用'), style: const TextStyle(color: mutedColor, fontSize: 12)),
           ])),
-          Text(virtualIp.isEmpty ? '—' : virtualIp, style: const TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w700)),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text(virtualIp.isEmpty ? '—' : virtualIp, style: const TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Text('本机：${(node['name'] ?? '—')}', style: const TextStyle(color: mutedColor, fontSize: 11)),
+              const SizedBox(width: 4),
+              IconButton(onPressed: busy ? null : editLocalName, padding: EdgeInsets.zero, constraints: const BoxConstraints(), icon: const Icon(Icons.edit_outlined, color: mutedColor, size: 15), tooltip: '修改本机名称'),
+            ]),
+          ]),
         ]),
         const SizedBox(height: 22),
         Row(children: [
@@ -785,6 +883,7 @@ class _ShellPageState extends State<ShellPage> {
       _card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('本机管理', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w800)),
         const SizedBox(height: 18),
+        _settingRow('本机名称', ((status?['node']?['name'] ?? '—').toString())),
         _settingRow('管理 API', 'http://127.0.0.1:${instance.port}/'),
         _settingRow('管理 token', instance.tokenPath),
         _settingRow('配置文件', instance.configPath),

@@ -41,6 +41,11 @@ function Assert-NetName([string]$name) {
 }
 
 function Get-TaskName([string]$name) { "ltmesh Management ($name)" }
+function Stop-ProcessForState([string]$stateDir) {
+    Get-CimInstance Win32_Process -Filter "Name='ltmeshd.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($stateDir) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
 function Get-NetDir([string]$name) { Join-Path $ConfigRoot $name }
 function Get-StateDir([string]$name) { Join-Path $StateRoot $name }
 
@@ -71,6 +76,7 @@ usage: ltmesh-networks.ps1 <command> [args]
 
   add <net> <config.json>   create and start a network instance
   remove <net>              stop and delete a network instance
+  remove-primary            stop and delete the primary network instance
   list                      list networks, state and management address
   start|stop|restart <net>  control one network instance
   startall|stopall          control all network instances
@@ -131,6 +137,25 @@ function Cmd-Add {
     Write-Host "  token:    $(Join-Path $stateDir 'management.token')"
 }
 
+function Cmd-RemovePrimary {
+    Assert-Admin
+    $primaryRoot = Split-Path -Parent $ConfigRoot
+    $primaryConfig = Join-Path $primaryRoot 'config.json'
+    $primaryState = Join-Path $primaryRoot 'state'
+    $taskName = 'ltmesh Management'
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    Get-CimInstance Win32_Process -Filter "Name='ltmeshd.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($primaryState) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    Remove-Item -Force $primaryConfig -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $primaryState -ErrorAction SilentlyContinue
+    Write-Host 'Removed primary network instance (config/state/identity/task deleted).'
+}
+
 function Cmd-Remove {
     if (-not $Net) { throw 'usage: ltmesh-networks.ps1 remove <net>' }
     Assert-Admin; Assert-NetName $Net
@@ -139,6 +164,7 @@ function Cmd-Remove {
         Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     }
+    Stop-ProcessForState (Get-StateDir $Net)
     Remove-Item -Recurse -Force (Get-NetDir $Net) -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force (Get-StateDir $Net) -ErrorAction SilentlyContinue
     Write-Host "Removed network $Net (config/state/identity deleted; logon task unregistered)"
@@ -165,8 +191,8 @@ function Cmd-Single([string]$action) {
     if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) { throw "no logon task for network: $Net" }
     switch ($action) {
         'start' { Start-ScheduledTask -TaskName $taskName }
-        'stop' { Stop-ScheduledTask -TaskName $taskName }
-        'restart' { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName $taskName }
+        'stop' { Stop-ScheduledTask -TaskName $taskName; Stop-ProcessForState (Get-StateDir $Net) }
+        'restart' { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue; Stop-ProcessForState (Get-StateDir $Net); Start-ScheduledTask -TaskName $taskName }
     }
     Write-Host "${action} ${Net}: $(Get-TaskName $Net)"
 }
@@ -179,7 +205,7 @@ function Cmd-All([string]$action) {
         if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) { continue }
         switch ($action) {
             'startall' { Start-ScheduledTask -TaskName $taskName }
-            'stopall' { Stop-ScheduledTask -TaskName $taskName }
+            'stopall' { Stop-ScheduledTask -TaskName $taskName; Stop-ProcessForState (Get-StateDir $Net) }
         }
         Write-Host "$action $Net"
     }
@@ -198,6 +224,7 @@ function Cmd-Status {
 switch ($Command.ToLower()) {
     'add' { Cmd-Add }
     'remove' { Cmd-Remove }
+    'remove-primary' { Cmd-RemovePrimary }
     'list' { Cmd-List }
     'start' { Cmd-Single 'start' }
     'stop' { Cmd-Single 'stop' }

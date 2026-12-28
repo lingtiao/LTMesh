@@ -147,6 +147,8 @@ func (s *Server) StartAdmin(opts AdminOptions) (*AdminServer, error) {
 	mux.HandleFunc("POST /api/networks/{id}/invites/{invite}/revoke", a.auth(a.handleRevokeInvite))
 	mux.HandleFunc("POST /api/networks/{id}/members", a.auth(a.handleAddMember))
 	mux.HandleFunc("POST /api/networks/{id}/members/remove", a.auth(a.handleRemoveMember))
+	mux.HandleFunc("POST /api/networks/{id}/members/rename", a.auth(a.handleRenameMember))
+	mux.HandleFunc("DELETE /api/networks/{id}", a.auth(a.handleRemoveNetwork))
 	a.http = &http.Server{Handler: mux}
 	go func() {
 		if err := a.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -582,6 +584,38 @@ func (a *AdminServer) handleRemoveMember(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := a.server.RemoveMember(r.PathValue("id"), request.PublicKey); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *AdminServer) handleRenameMember(w http.ResponseWriter, r *http.Request) {
+	if a.server == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "control server unavailable")
+		return
+	}
+	var request struct {
+		Name      string `json:"name"`
+		PublicKey string `json:"public_key"`
+	}
+	if err := decodeAdminBody(r, &request); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.server.RenameMember(r.PathValue("id"), request.PublicKey, request.Name); err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *AdminServer) handleRemoveNetwork(w http.ResponseWriter, r *http.Request) {
+	if a.server == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "control server unavailable")
+		return
+	}
+	if err := a.server.RemoveNetwork(r.PathValue("id")); err != nil {
 		writeAdminError(w, http.StatusBadRequest, err.Error())
 		return
 	}

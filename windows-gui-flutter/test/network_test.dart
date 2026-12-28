@@ -27,6 +27,7 @@ void main() {
         tokenPath: '${tmp.path}\\$name.token',
         configPath: file.path,
         stateDir: '${tmp.path}\\$name-state',
+        isPrimary: false,
       );
     }
 

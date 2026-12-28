@@ -378,6 +378,93 @@ func (s *Server) AddMember(network, name, publicKey string) error {
 	return nil
 }
 
+// RenameMember changes a member's display name. Static members are updated in
+// the control config; dynamic members are updated in the persisted state.
+func (s *Server) RenameMember(network, publicKey, name string) error {
+	if s == nil {
+		return errors.New("control server is nil")
+	}
+	key, err := identity.ParsePublicKey(strings.TrimSpace(publicKey))
+	if err != nil {
+		return fmt.Errorf("public_key: %w", err)
+	}
+	pubHex := hex.EncodeToString(key)
+	name = strings.TrimSpace(name)
+	if err := config.ValidateName("member name", name); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt, ok := s.networks[network]
+	if !ok {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if _, effective := rt.parsed.members[pubHex]; !effective {
+		return errorMessage(ErrorUnauthorized, "node is not a member of this network")
+	}
+	if rt.memberNameTaken(name, pubHex) {
+		return errorMessage(ErrorInvalidMessage, "member name already exists")
+	}
+	if _, dynamic := rt.dynamicMembers[pubHex]; dynamic {
+		old := rt.dynamicMembers[pubHex]
+		oldParsed := rt.parsed.members[pubHex]
+		rt.dynamicMembers[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
+		rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
+		if err := s.persistLocked(); err != nil {
+			rt.dynamicMembers[pubHex] = old
+			rt.parsed.members[pubHex] = oldParsed
+			return err
+		}
+		return nil
+	}
+	// Static member: update the JSON config and the effective runtime view.
+	index := -1
+	for i := range s.cfg.Networks {
+		if s.cfg.Networks[i].ID != network {
+			continue
+		}
+		index = i
+		break
+	}
+	if index < 0 {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	next := s.cfg
+	next.Networks = append([]NetworkConfig(nil), s.cfg.Networks...)
+	next.Networks[index].Members = append([]MemberConfig(nil), s.cfg.Networks[index].Members...)
+	found := false
+	for i := range next.Networks[index].Members {
+		key, err := identity.ParsePublicKey(next.Networks[index].Members[i].PublicKey)
+		if err == nil && hex.EncodeToString(key) == pubHex {
+			next.Networks[index].Members[i].Name = name
+			found = true
+			break
+		}
+	}
+	if !found {
+		return errorMessage(ErrorUnauthorized, "member is not a static member")
+	}
+	if s.configPath == "" {
+		return errors.New("control config path is required to rename a static member")
+	}
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if err := writeControlConfig(s.configPath, next); err != nil {
+		return err
+	}
+	oldParsed := rt.parsed.members[pubHex]
+	oldCfg := s.cfg
+	s.cfg = next
+	rt.parsed.members[pubHex] = MemberConfig{Name: name, PublicKey: pubHex}
+	if err := s.persistLocked(); err != nil {
+		s.cfg = oldCfg
+		rt.parsed.members[pubHex] = oldParsed
+		return err
+	}
+	return nil
+}
+
 // RemoveMember revokes an effective member and releases its lease/services/
 // routes. The revocation is persisted and survives control restarts.
 func (s *Server) RemoveMember(network, publicKey string) error {

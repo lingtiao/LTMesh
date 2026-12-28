@@ -247,6 +247,59 @@ func (s *Server) AddNetwork(nc NetworkConfig) error {
 	return nil
 }
 
+// RemoveNetwork deletes a configured network and its persisted dynamic state.
+// The last configured network cannot be removed because the control config
+// requires at least one network.
+func (s *Server) RemoveNetwork(network string) error {
+	if s == nil {
+		return errors.New("control server is nil")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.networks[network]; !ok {
+		return errorMessage(ErrorNetworkNotFound, "network is not configured")
+	}
+	if len(s.cfg.Networks) <= 1 {
+		return errorMessage(ErrorInvalidMessage, "cannot remove the last network")
+	}
+	next := s.cfg
+	next.Networks = make([]NetworkConfig, 0, len(s.cfg.Networks)-1)
+	for _, item := range s.cfg.Networks {
+		if item.ID != network {
+			next.Networks = append(next.Networks, item)
+		}
+	}
+	if s.configPath == "" {
+		return errors.New("control config path is required to remove a network")
+	}
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if err := writeControlConfig(s.configPath, next); err != nil {
+		return err
+	}
+	oldCfg := s.cfg
+	oldRuntime := s.networks[network]
+	oldOrder := append([]string(nil), s.order...)
+	s.cfg = next
+	delete(s.networks, network)
+	order := make([]string, 0, len(s.order)-1)
+	for _, id := range s.order {
+		if id != network {
+			order = append(order, id)
+		}
+	}
+	s.order = order
+	if err := s.persistLocked(); err != nil {
+		s.cfg = oldCfg
+		s.networks[network] = oldRuntime
+		s.order = oldOrder
+		_ = writeControlConfig(s.configPath, oldCfg)
+		return err
+	}
+	return nil
+}
+
 func cidrOverlap(a, b *parsedNetwork) bool {
 	return a.cidr.Contains(b.cidr.IP) || b.cidr.Contains(a.cidr.IP)
 }

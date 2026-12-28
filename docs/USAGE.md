@@ -22,6 +22,8 @@ LTMesh 有两个不同的管理入口，token 也完全不同：
 
 ## 2. 控制面管理后台
 
+成员列表支持重命名（静态成员写入控制配置，动态成员写入状态文件），网络详情页支持删除网络；最后一个网络不允许删除。
+
 启动控制面时显式设置管理监听地址和邀请中使用的公网地址：
 
 ```sh
@@ -179,7 +181,7 @@ ltmesh-networks remove net2
 
 ### Windows（计划任务）
 
-Windows 计划任务通过 `ltmesh-hidden.vbs` 隐藏启动 `ltmeshd.exe`，不会显示控制台窗口；任务在登录后持续运行。发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
+Windows 计划任务通过 `ltmesh-hidden.vbs` 隐藏启动 `ltmeshd.exe`，不会显示控制台窗口；任务在登录后持续运行。Windows GUI 总览显示并可修改本机节点名称。网络页允许删除主网络实例（`ltmesh-networks.ps1 remove-primary`）和其他实例。发布包内的 `ltmesh-networks.ps1`（安装后位于 `%ProgramFiles%\ltmesh\ltmesh-networks.ps1`）用管理员 PowerShell 运行：
 
 ```powershell
 # 添加并启动一个网络实例（config 里的 tun 名不要与其他实例重复）

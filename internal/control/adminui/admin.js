@@ -6,13 +6,14 @@ const tabs = document.querySelectorAll("[data-page]");
 let currentNetwork, networks = [], busy = false, toastTimer;
 const networkPath = id => "/api/networks/" + encodeURIComponent(id);
 
-async function request(path, data) {
+async function request(path, data, method) {
   const headers = { Accept: "application/json", Authorization: "Bearer " + sessionStorage.getItem(tokenKey) };
   const options = { headers };
+  if (method) options.method = method;
+  if ((method && method !== "GET") || data !== undefined) headers["X-LTmesh-CSRF"] = "1";
   if (data !== undefined) {
     headers["Content-Type"] = "application/json";
-    headers["X-LTmesh-CSRF"] = "1";
-    options.method = "POST";
+    if (!method) options.method = "POST";
     options.body = JSON.stringify(data);
   }
   const response = await fetch(path, options);
@@ -171,6 +172,35 @@ function selectPage(page) {
 }
 for (const button of tabs) button.onclick = () => selectPage(button.dataset.page);
 
+function renameMember(path, member) {
+  const button = element("button", "重命名", "secondary rename-member");
+  button.onclick = () => {
+    const name = prompt("新的成员名称", member.name);
+    if (name === null) return;
+    run(async () => {
+      await request(path + "/members/rename", { public_key: member.public_key, name: name.trim() });
+      notify("成员名称已修改");
+      await refreshStatus();
+    });
+  };
+  return button;
+}
+
+function removeNetwork(detail) {
+  const button = element("button", "删除网络", "danger delete-network");
+  button.onclick = () => {
+    if (!confirm(`删除网络 ${detail.id}？该网络的成员、邀请、租约和运行配置都会被移除。`)) return;
+    run(async () => {
+      await request(networkPath(detail.id), undefined, "DELETE");
+      currentNetwork = null;
+      $("network-detail").hidden = true;
+      notify("网络已删除");
+      await refreshStatus();
+    });
+  };
+  return button;
+}
+
 function destructive(label, className, question, path, body) {
   const button = element("button", label, "danger " + className);
   button.onclick = () => {
@@ -194,14 +224,21 @@ function renderDetail(detail) {
   const path = networkPath(currentNetwork);
   $("network-detail").hidden = false;
   $("network-title").textContent = "网络 " + detail.id + (detail.name ? " — " + detail.name : "");
+  $("network-delete-slot").replaceChildren(removeNetwork(detail));
   $("network-summary").textContent = `${detail.cidr} · 地址池 ${detail.pool_start}–${detail.pool_end}`;
   const members = detail.members_detail || [];
   const key = value => element("code", value);
   const ttl = m => `${m.lease_ttl_seconds ?? 0} 秒`;
   table("members", ["名称", "公钥", "虚拟 IP", "租约", "来源", "操作"], members.map(m => [
     m.name, key(m.public_key), m.virtual_ip || "无租约", m.has_lease ? ttl(m) : "—", m.dynamic ? "动态" : "静态",
-    destructive("移除 / 撤销", "remove-member", `移除 ${m.name}（${m.public_key.slice(0, 12)}…）并释放其租约？`,
-      path + "/members/remove", { public_key: m.public_key })
+    (() => {
+      const actions = document.createElement("span");
+      actions.className = "actions";
+      actions.append(renameMember(path, m),
+        destructive("移除 / 撤销", "remove-member", `移除 ${m.name}（${m.public_key.slice(0, 12)}…）并释放其租约？`,
+          path + "/members/remove", { public_key: m.public_key }));
+      return actions;
+    })()
   ]), "暂无成员。添加公钥或创建邀请。");
   $("revoked").textContent = (detail.revoked || []).join("\n") || "暂无已撤销公钥";
   table("leases", ["名称", "虚拟 IP", "剩余", "过期时间", "公钥"], members.filter(m => m.has_lease)
