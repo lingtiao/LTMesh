@@ -38,6 +38,9 @@ public class LtmeshVpnService extends VpnService {
     private ParcelFileDescriptor pendingTun;
     private volatile boolean stopping;
     private Runnable monitor;
+    private String activeVirtualIp = "";
+    private int activeMtu = 1200;
+    private JSONArray activeRoutes;
 
     @Override
     public void onCreate() {
@@ -145,6 +148,9 @@ public class LtmeshVpnService extends VpnService {
                 return;
             }
             e.startWithFD(effective, fd);
+            activeVirtualIp = virtualIp;
+            activeMtu = mtu;
+            activeRoutes = routes == null ? null : new JSONArray(routes.toString());
             LtmeshStatus.phase = "connected";
             LtmeshStatus.error = "";
             mainHandler.post(() -> {
@@ -154,6 +160,37 @@ public class LtmeshVpnService extends VpnService {
         } catch (Throwable t) {
             fail("连接失败：" + message(t));
         }
+    }
+
+    private void restartVpn(Engine e) {
+        try {
+            if (activeVirtualIp == null || activeVirtualIp.isEmpty()) {
+                fail("成员变化后无法重建 VPN：缺少虚拟 IP");
+                return;
+            }
+            Builder builder = new Builder();
+            builder.setSession("ltmesh").setMtu(activeMtu);
+            builder.addAddress(activeVirtualIp, 32);
+            for (int i = 0; activeRoutes != null && i < activeRoutes.length(); i++) {
+                String cidr = activeRoutes.optString(i);
+                if (cidr == null || cidr.isEmpty()) continue;
+                String[] parts = cidr.split("/");
+                if (parts.length == 2) builder.addRoute(parts[0], Integer.parseInt(parts[1]));
+            }
+            ParcelFileDescriptor pfd = builder.establish();
+            if (pfd == null) {
+                fail("成员变化后重建 VPN 失败：无法建立 TUN");
+                return;
+            }
+            int fd = pfd.detachFd();
+            pfd.close();
+            e.restartWithFD(fd);
+            mainHandler.post(() -> updateNotification("成员已更新，核心已重载"));
+        } catch (Throwable t) {
+            fail("成员变化后重建 VPN 失败：" + message(t));
+            return;
+        }
+        mainHandler.postDelayed(this.monitor, 1000);
     }
 
     private void safeStop(Engine e) {
@@ -178,6 +215,10 @@ public class LtmeshVpnService extends VpnService {
                 try {
                     Engine e = engine;
                     if (e == null) {
+                        return;
+                    }
+                    if (e.restartRequested()) {
+                        restartVpn(e);
                         return;
                     }
                     String state = e.state();

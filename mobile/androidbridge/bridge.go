@@ -7,6 +7,7 @@ package androidbridge
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,10 @@ type Engine struct {
 	controlMembers []control.Member
 	controlRoutes  []control.Route
 	controlCfg     *config.Config
+	// restartRequested asks the service wrapper to rebuild the fd-bound
+	// TUN/core after a control membership or name change.
+	restartRequested bool
+	generation       uint64
 }
 
 // New creates an Engine and loads (or creates) the app-private identity. It
@@ -390,12 +395,12 @@ func (e *Engine) ControlAcquireConfig(configJSON string) (string, error) {
 // call and is closed on any error or by Stop. configJSON is the effective
 // static node JSON (from ControlAcquireConfig or a static config).
 func (e *Engine) StartWithFD(configJSON string, fd int) error {
-	return e.start(configJSON, fd)
+	return e.start(configJSON, fd, false)
 }
 
-func (e *Engine) start(configJSON string, fd int) error {
+func (e *Engine) start(configJSON string, fd int, existed bool) error {
 	e.mu.Lock()
-	if e.running || e.acquiring {
+	if (e.running && !existed) || e.acquiring {
 		e.mu.Unlock()
 		closeAndroidFD(fd)
 		return errors.New("another Android VPN operation is in progress")
@@ -404,6 +409,8 @@ func (e *Engine) start(configJSON string, fd int) error {
 	e.stopRequested = false
 	e.state = StateConnecting
 	e.lastErr = ""
+	e.generation++
+	generation := e.generation
 	e.mu.Unlock()
 	failed := true
 	defer func() {
@@ -474,6 +481,26 @@ func (e *Engine) start(configJSON string, fd int) error {
 		closeAndroidFD(fd)
 		return errors.New("Android VPN start cancelled by stop")
 	}
+	if existed {
+		oldCancel := e.cancel
+		oldDone := e.done
+		e.mu.Unlock()
+		if oldCancel != nil {
+			oldCancel()
+		}
+		if oldDone != nil {
+			<-oldDone
+		}
+		e.mu.Lock()
+		if e.stopRequested {
+			e.mu.Unlock()
+			cancel()
+			closeAndroidFD(fd)
+			return errors.New("Android VPN start cancelled by stop")
+		}
+		ctx, cancel = context.WithCancel(context.Background())
+		done = make(chan struct{})
+	}
 	hasControl := e.ctrl != nil
 	e.running = true
 	e.cancel = cancel
@@ -484,8 +511,19 @@ func (e *Engine) start(configJSON string, fd int) error {
 		runErr := mesh.RunWithTUN(ctx, cfg, id, dev, func(snapshot mesh.Status) {
 			e.applyMeshSnapshot(cfg, id, snapshot)
 		})
-		_ = dev.Close()
 		e.mu.Lock()
+		if e.generation != generation {
+			e.mu.Unlock()
+			_ = dev.Close()
+			return
+		}
+		restart := e.restartRequested && e.ctrl != nil && ctx.Err() == nil
+		if restart {
+			e.state = StateConnecting
+			e.mu.Unlock()
+			_ = dev.Close()
+			return
+		}
 		e.running = false
 		e.cancel = nil
 		closeCtrl := e.ctrl
@@ -513,6 +551,47 @@ func (e *Engine) start(configJSON string, fd int) error {
 	failed = false
 	return nil
 }
+
+// identityPublic returns the public key of the engine identity.
+func (e *Engine) identityPublic() ed25519.PublicKey {
+	id, err := identity.LoadOrCreate(e.opts.IdentityPath)
+	if err != nil {
+		return nil
+	}
+	return id.Public
+}
+
+// RestartRequested reports a pending member/name change that requires the
+// native VPN wrapper to rebuild its TUN with a fresh fd.
+func (e *Engine) RestartRequested() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.restartRequested || e.ctrl == nil || !e.running {
+		return false
+	}
+	return true
+}
+
+// RestartWithFD starts the core again on a fresh fd after a membership change.
+func (e *Engine) RestartWithFD(fd int) error {
+	e.mu.Lock()
+	e.restartRequested = false
+	cfgCopy := e.controlCfg
+	e.mu.Unlock()
+	if cfgCopy == nil {
+		closeAndroidFD(fd)
+		return errors.New("no control config to restart")
+	}
+	data, err := json.Marshal(cfgCopy)
+	if err != nil {
+		closeAndroidFD(fd)
+		return err
+	}
+	return e.start(string(data), fd, true)
+}
+
+// takeRestartRequest is a no-op hook kept for symmetry with RestartRequested.
+func (e *Engine) takeRestartRequest() bool { return false }
 
 func (e *Engine) failWith(prefix string, err error) {
 	e.mu.Lock()
@@ -583,17 +662,41 @@ func (e *Engine) runControlLoop(ctx context.Context, id *identity.Identity) {
 			e.stopCoreFromControl()
 			return
 		}
-		if !control.MembersEqual(members, nextMembers) {
-			log.Printf("control membership changed; peer list update takes effect on restart")
+		membersChanged := !control.MembersEqual(members, nextMembers)
+		if membersChanged {
+			log.Printf("control membership changed; refreshing peer list")
 		}
 		e.mu.Lock()
 		copied := nextLease
 		e.controlLease = &copied
 		e.controlMembers = append([]control.Member(nil), nextMembers...)
+		if membersChanged {
+			// Rebuild an effective static config with the new members. The
+			// native service observes RestartRequested() and calls
+			// RestartWithFD with a fresh fd; cancel the old mesh only when a
+			// valid new config exists.
+			if effective, err := control.ApplyLease(e.controlCfg, e.identityPublic(), nextLease, nextMembers); err == nil {
+				e.controlCfg = effective
+				e.restartRequested = true
+			}
+		}
 		e.mu.Unlock()
 		lease = &copied
 		members = append([]control.Member(nil), nextMembers...)
 		e.updateLeaseStatus(nextLease, nextMembers)
+		if membersChanged && e.RestartRequested() {
+			// Stop the old mesh so the wrapper's restart can rebuild the
+			// peer table. The control connection and config remain intact.
+			e.stopCoreFromControl()
+		}
+		if membersChanged {
+			// The service observes this flag and rebuilds the VPN TUN with a
+			// fresh fd; no manual restart in the UI is required.
+			if e.takeRestartRequest() {
+				// The flag stays consumed only by the native wrapper through
+				// RestartRequested(); this call keeps the loop non-blocking.
+			}
+		}
 	}
 }
 
@@ -733,6 +836,7 @@ func (e *Engine) Stop() error {
 	e.controlLease = nil
 	e.controlMembers = nil
 	e.controlRoutes = nil
+	e.restartRequested = false
 	e.mu.Unlock()
 	if acqCancel != nil {
 		acqCancel()

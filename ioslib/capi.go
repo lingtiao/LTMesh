@@ -229,3 +229,24 @@ func ltmesh_free_string(value *C.char) {
 }
 
 func main() {}
+
+//export ltmesh_engine_restart_requested
+func ltmesh_engine_restart_requested() *C.char {
+	e := currentEngine()
+	if e == nil {
+		return errorJSON(errors.New("iOS engine is not initialized"))
+	}
+	return okValue(e.RestartRequested())
+}
+
+//export ltmesh_engine_restart_with_fd
+func ltmesh_engine_restart_with_fd(fd C.int) *C.char {
+	e := currentEngine()
+	if e == nil {
+		return errorJSON(errors.New("iOS engine is not initialized"))
+	}
+	if err := e.RestartWithFD(int(fd)); err != nil {
+		return errorJSON(err)
+	}
+	return okEmpty()
+}

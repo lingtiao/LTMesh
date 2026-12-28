@@ -194,6 +194,42 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
            let data = try? JSONSerialization.data(withJSONObject: ["entries": entries]) {
             writeShared(base.url.appendingPathComponent(SharedStorage.logsFileName), data)
         }
+        if isRunning, (try? core.restartRequested()) == true {
+            restartPacketBridge()
+        }
+    }
+
+    private func restartPacketBridge() {
+        guard isRunning else { return }
+        var fds = [Int32](repeating: -1, count: 2)
+        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds) == 0 else {
+            NSLog("ltmesh: restart socketpair failed: %@", String(cString: strerror(errno)))
+            return
+        }
+        for fd in fds {
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+            var one: Int32 = 1
+            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            var bufferSize: Int32 = 1 << 20
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
+            _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
+        }
+        let oldFD = swiftFD
+        readSource?.cancel()
+        readSource = nil
+        do {
+            try core.restartWithFD(fd: fds[1])
+        } catch {
+            close(fds[0]); close(fds[1])
+            NSLog("ltmesh: core restart failed: %@", error.localizedDescription)
+            readSource = nil
+            if oldFD >= 0 { startCoreReadSource() }
+            return
+        }
+        swiftFD = fds[0]
+        if oldFD >= 0 { close(oldFD) }
+        startCoreReadSource()
+        NSLog("ltmesh: core restarted with refreshed peer membership")
     }
 
     private func writeShared(_ url: URL, _ data: Data) {

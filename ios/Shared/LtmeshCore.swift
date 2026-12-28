@@ -179,6 +179,14 @@ final class LtmeshCore {
         }
     }
 
+    func restartRequested() throws -> Bool {
+        try decodeEnvelope(ltmesh_engine_restart_requested()) as? Bool ?? false
+    }
+
+    func restartWithFD(fd: Int32) throws {
+        _ = try decodeEnvelope(ltmesh_engine_restart_with_fd(fd))
+    }
+
     func stop() throws {
         _ = try decodeEnvelope(ltmesh_engine_stop())
     }
