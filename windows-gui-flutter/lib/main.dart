@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
 
 const Color bg = Color(0xFF080D1A);
 const Color sidebarColor = Color(0xFF0E1627);
@@ -16,7 +19,22 @@ const Color green = Color(0xFF22C55E);
 const Color red = Color(0xFFEF4444);
 const Color orange = Color(0xFFF59E0B);
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await windowManager.ensureInitialized();
+  await windowManager.waitUntilReadyToShow(
+    const WindowOptions(
+      size: Size(1200, 800),
+      minimumSize: Size(960, 680),
+      center: true,
+      title: 'LTMesh',
+      backgroundColor: bg,
+    ),
+    () async {
+      await windowManager.show();
+      await windowManager.focus();
+    },
+  );
   runApp(const LtMeshApp());
 }
 
@@ -202,7 +220,7 @@ class ShellPage extends StatefulWidget {
   State<ShellPage> createState() => _ShellPageState();
 }
 
-class _ShellPageState extends State<ShellPage> {
+class _ShellPageState extends State<ShellPage> with WindowListener, TrayListener {
   List<Instance> instances = [];
   Instance? selected;
   String page = 'overview';
@@ -210,6 +228,9 @@ class _ShellPageState extends State<ShellPage> {
   String? error;
   List<Map<String, dynamic>> logs = [];
   bool busy = false;
+  bool closeToTray = true;
+  bool trayReady = false;
+  bool quitting = false;
   Timer? timer;
 
   @override
@@ -217,6 +238,11 @@ class _ShellPageState extends State<ShellPage> {
     super.initState();
     instances = loadInstances();
     selected = instances.isNotEmpty ? instances.first : null;
+    windowManager.addListener(this);
+    trayManager.addListener(this);
+    windowManager.setPreventClose(true);
+    _initTray();
+    _loadPrefs();
     refresh();
     timer = Timer.periodic(const Duration(seconds: 5), (_) => refresh(silent: true));
   }
@@ -224,7 +250,68 @@ class _ShellPageState extends State<ShellPage> {
   @override
   void dispose() {
     timer?.cancel();
+    windowManager.removeListener(this);
+    trayManager.removeListener(this);
     super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => closeToTray = prefs.getBool('close_to_tray') ?? true);
+  }
+
+  Future<void> _initTray() async {
+    try {
+      await trayManager.setIcon('assets/tray_icon.ico');
+      await trayManager.setToolTip('LTMesh');
+      await trayManager.setContextMenu(Menu(items: [
+        MenuItem(key: 'show', label: '打开 LTMesh'),
+        MenuItem.separator(),
+        MenuItem(key: 'exit', label: '退出 LTMesh'),
+      ]));
+      trayReady = true;
+    } catch (_) {
+      trayReady = false;
+    }
+  }
+
+  @override
+  void onWindowClose() async {
+    if (closeToTray && trayReady) {
+      await windowManager.hide();
+    } else {
+      await _quit();
+    }
+  }
+
+  Future<void> _quit() async {
+    if (quitting) return;
+    quitting = true;
+    try { await trayManager.destroy(); } catch (_) {}
+    try { await windowManager.setPreventClose(false); } catch (_) {}
+    await windowManager.destroy();
+  }
+
+  @override
+  void onTrayIconMouseDown() async {
+    await windowManager.show();
+    await windowManager.focus();
+  }
+
+  @override
+  void onTrayIconRightMouseDown() async {
+    await trayManager.popUpContextMenu();
+  }
+
+  @override
+  void onTrayMenuItemClick(MenuItem menuItem) async {
+    if (menuItem.key == 'exit') {
+      await _quit();
+    } else {
+      await windowManager.show();
+      await windowManager.focus();
+    }
   }
 
   Future<void> refresh({bool silent = false}) async {
